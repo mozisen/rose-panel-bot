@@ -1,4 +1,4 @@
-name = "rose-panel-bot"
+name = "rose-panel-bot-fresh"
 main = "src/worker/index.js"
 compatibility_date = "2025-02-01"
 keep_vars = true
@@ -13,13 +13,12 @@ run_worker_first = ["/", "/api/*", "/webhook", "/setup", "/health", "/verify", "
 # （如需复用原 telegram_private_chatbot 的 TOPIC_MAP 数据，取消注释 id 并填入你的 KV ID 即可）
 [[kv_namespaces]]
 binding = "TOPIC_MAP"
-id = "a252e7419661419a960bbffb24c528fa"
 
-# Wrangler v4 支持自动创建并绑定同名 D1 数据库（rose-panel-bot）；
-# 如在 Cloudflare Dashboard 手动创建，请命名为 rose-panel-bot 并绑定为 DB（未绑定时自动回退使用 KV）
+# Wrangler v4 支持自动创建并绑定同名 D1 数据库（rose-panel-bot-fresh）；
+# 如在 Cloudflare Dashboard 手动创建，请命名为 rose-panel-bot-fresh 并绑定为 DB（未绑定时自动回退使用 KV）
 [[d1_databases]]
 binding = "DB"
-database_name = "rose-panel-bot"
+database_name = "rose-panel-bot-fresh"
 # database_id 不写，交给 Wrangler 自动创建或关联同名数据库
 
 # 可选环境变量（敏感信息请使用 wrangler secret put 或在 Cloudflare 后台作为 Secret 添加）：
