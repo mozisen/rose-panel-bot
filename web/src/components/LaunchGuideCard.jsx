@@ -138,7 +138,7 @@ export default function LaunchGuideCard({
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <strong style={{ color: 'var(--text)', fontSize: 12 }}>
-            ✨ {L('无需 Telegram 会员，免费号也能放得住', 'No Telegram Premium required')}
+            ✨ {L('免费 TG 号怎么真正防骚扰 & 用起来？', 'How to Stay Private & Share Without TG Premium')}
           </strong>
           <button
             type="button"
@@ -154,8 +154,8 @@ export default function LaunchGuideCard({
         </div>
         <div style={{ marginTop: 4 }}>
           {L(
-            '免费号简介限 70 字且不能点外链，但 @你的机器人 是 Telegram 原生蓝字链接，复制下面任意一行贴进「编辑资料 → 简介」即可点开；或直接置顶机器人当作自用探针与书签控制台。',
-            'Free accounts have a 70-char bio limit and disable external URLs, but @your_bot is natively clickable in Telegram. Paste any line below into Edit Profile → Bio, or pin the bot as your private probe & bookmark console.'
+            'TG 免费号确实关不掉「允许陌生人私聊主号」，但最实用的防骚扰做法是：清掉主号 @username、关闭手机号查找与转发消息关联主号，对外所有地方只留 @你的机器人（双向私聊全程不暴露主号信息）；若常去公开大群发言，建议大小号隔离，或把机器人置顶当作自用探针与书签控制台。',
+            'Free Telegram accounts cannot disable direct DMs from strangers, so the cleanest privacy setup is to clear your main @username, disable phone lookup & forwarded-message linking, and only share @your_bot publicly (two-way chat never exposes your main account). You can also pin the bot as your private probe & bookmark console.'
           )}
         </div>
       </div>
