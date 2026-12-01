@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Award,
   Check,
@@ -74,6 +75,7 @@ function TicketTab({
   onCheckin,
   checkinLoading,
   daylightPos = 1,
+  bannerConfig = null,
   petConfig = null,
   petMigration = null,
   player = null,
@@ -153,6 +155,69 @@ function TicketTab({
   const [statusSheetOpen, setStatusSheetOpen] = useState(false);
   const [statusSaving, setStatusSaving] = useState(false);
   const [statusInitial, setStatusInitial] = useState(null);
+  const [bannerLoadedSrc, setBannerLoadedSrc] = useState('');
+  const [bannerFailedSrc, setBannerFailedSrc] = useState('');
+  const [bannerDetectedRatio, setBannerDetectedRatio] = useState(null);
+  const [bannerLightboxOpen, setBannerLightboxOpen] = useState(false);
+  const bannerImgRef = useRef(null);
+
+  const effectiveBanner = bannerConfig ?? config?.ui?.banner ?? null;
+  const bannerSrc = effectiveBanner?.enabled && effectiveBanner?.src ? String(effectiveBanner.src) : '';
+  const bannerFx = Number.isFinite(Number(effectiveBanner?.fx))
+    ? Math.min(Math.max(Math.round(Number(effectiveBanner.fx)), 0), 100)
+    : 50;
+  const bannerFy = Number.isFinite(Number(effectiveBanner?.fy))
+    ? Math.min(Math.max(Math.round(Number(effectiveBanner.fy)), 0), 100)
+    : 30;
+  const serverBannerRatio =
+    Number.isFinite(Number(effectiveBanner?.aspectRatio)) && Number(effectiveBanner.aspectRatio) > 0
+      ? Math.min(Math.max(Number(effectiveBanner.aspectRatio), 2.5), 3.4)
+      : 2.8;
+  const effectiveBannerRatio =
+    bannerDetectedRatio?.src === bannerSrc && bannerDetectedRatio.ratio > 0
+      ? bannerDetectedRatio.ratio
+      : serverBannerRatio;
+  const showBanner = Boolean(bannerSrc && bannerFailedSrc !== bannerSrc);
+  const bannerReady = Boolean(bannerSrc && bannerLoadedSrc === bannerSrc);
+
+  useEffect(() => {
+    if (!bannerSrc) {
+      setBannerLightboxOpen(false);
+      return;
+    }
+    const img = bannerImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setBannerLoadedSrc(bannerSrc);
+      if (!effectiveBanner?.width && img.naturalHeight > 0) {
+        const clamped = Math.min(Math.max(Number((img.naturalWidth / img.naturalHeight).toFixed(3)), 2.5), 3.4);
+        setBannerDetectedRatio({ src: bannerSrc, ratio: clamped });
+      }
+    }
+  }, [bannerSrc, effectiveBanner?.width]);
+
+  useEffect(() => {
+    if (!bannerLightboxOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setBannerLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [bannerLightboxOpen]);
+
+  const handleBannerLoad = (e) => {
+    const img = e.currentTarget;
+    const srcAtLoad = bannerSrc;
+    if (!effectiveBanner?.width && img?.naturalWidth > 0 && img?.naturalHeight > 0) {
+      const clamped = Math.min(Math.max(Number((img.naturalWidth / img.naturalHeight).toFixed(3)), 2.5), 3.4);
+      setBannerDetectedRatio({ src: srcAtLoad, ratio: clamped });
+    }
+    const commit = () => setBannerLoadedSrc(srcAtLoad);
+    if (typeof img?.decode === 'function') {
+      img.decode().then(commit, commit);
+    } else {
+      commit();
+    }
+  };
   const [statusDraft, setStatusDraft] = useState({
     statusTone: 'online',
     statusText: '',
@@ -1306,21 +1371,95 @@ function TicketTab({
     (profile.socials?.length || 0) > 0 || musicTracks.length > 0 || etiquetteLines.length > 0
   );
 
+  const renderBannerLightbox = () =>
+    bannerLightboxOpen &&
+    showBanner &&
+    typeof document !== 'undefined' &&
+    document.body
+      ? createPortal(
+          <div
+            className="lightbox-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={L('签名横幅大图预览', 'Banner image preview')}
+            onClick={() => setBannerLightboxOpen(false)}
+          >
+            <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="lightbox-close"
+                aria-label={L('关闭预览', 'Close preview')}
+                onClick={() => setBannerLightboxOpen(false)}
+              >
+                <X size={18} />
+              </button>
+              <img src={bannerSrc} alt="" referrerPolicy="no-referrer" />
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
+  const bannerMetaLine = [
+    String(profile.badgeTitle || '').trim(),
+    String(profile.joinedText || '').trim(),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <>
       <div className={`ticket-layout ${hasSecondaryCards ? '' : 'single-col'}`}>
         <div className="ticket-col-primary">
-      <div className="ticket-card">
+      <div className={`ticket-card ${showBanner ? 'has-banner' : ''}`}>
+        {showBanner && (
+          <div className="ticket-banner-wrap">
+            <button
+              type="button"
+              className={`ticket-banner-frame ${bannerReady ? 'is-ready' : ''}`}
+              style={{ aspectRatio: String(effectiveBannerRatio) }}
+              onClick={() => {
+                haptic('light');
+                setBannerLightboxOpen(true);
+              }}
+              aria-label={L('点击查看签名横幅原图', 'Tap to view full banner image')}
+            >
+              <img
+                ref={bannerImgRef}
+                key={bannerSrc}
+                src={bannerSrc}
+                alt=""
+                className="ticket-banner-img"
+                style={{ objectPosition: `${bannerFx}% ${bannerFy}%` }}
+                referrerPolicy="no-referrer"
+                decoding="async"
+                fetchPriority="high"
+                onLoad={handleBannerLoad}
+                onError={() => setBannerFailedSrc(bannerSrc)}
+              />
+            </button>
+          </div>
+        )}
         <div className="ticket-left">
           <div>
             <div className="ticket-user-row">
-              <Avatar src={ownerAvatarSrc} name={cardTitle} />
-              <div style={{ minWidth: 0 }}>
+              <Avatar src={ownerAvatarSrc} name={cardTitle} size={showBanner ? 'lg' : undefined} />
+              <div style={{ minWidth: 0, flex: 1 }}>
                 <div className="ticket-name">{cardTitle}</div>
+                {showBanner && bannerMetaLine && (
+                  <div className="ticket-handle">{bannerMetaLine}</div>
+                )}
               </div>
+              {showBanner && (
+                <div
+                  className={`ticket-header-emblem ${!profile.emblem?.type || profile.emblem.type === 'builtin' ? 'is-builtin' : ''}`}
+                >
+                  <TicketEmblem emblem={profile.emblem} size={46} />
+                </div>
+              )}
             </div>
 
-            <div style={{ marginTop: 12 }}>
+            <div style={{ marginTop: showBanner ? 10 : 12 }}>
               {isAdmin ? (
                 <button
                   type="button"
@@ -1363,7 +1502,7 @@ function TicketTab({
             )}
           </div>
 
-          <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
+          <div className="ticket-actions-row">
             <button className="btn btn-primary btn-sm" disabled={openingPm} onClick={openBotPm}>
               <MessageCircle size={14} /> {openingPm ? L('正在打开对话…', 'Opening…') : L('发私信', 'Message')}
             </button>
@@ -1387,18 +1526,20 @@ function TicketTab({
           )}
         </div>
 
-        <div className="ticket-right">
-          {String(displayOwnerTag || '').trim() && (
-            <div className="stub-label">{String(displayOwnerTag).trim()}</div>
-          )}
-          <TicketEmblem emblem={profile.emblem} size={64} />
-          {String(profile.badgeTitle || '').trim() && (
-            <div className="stub-rank">{String(profile.badgeTitle).trim()}</div>
-          )}
-          {String(profile.joinedText || '').trim() && (
-            <div className="stub-sub">{String(profile.joinedText).trim()}</div>
-          )}
-        </div>
+        {!showBanner && (
+          <div className="ticket-right">
+            {String(displayOwnerTag || '').trim() && (
+              <div className="stub-label">{String(displayOwnerTag).trim()}</div>
+            )}
+            <TicketEmblem emblem={profile.emblem} size={64} />
+            {String(profile.badgeTitle || '').trim() && (
+              <div className="stub-rank">{String(profile.badgeTitle).trim()}</div>
+            )}
+            {String(profile.joinedText || '').trim() && (
+              <div className="stub-sub">{String(profile.joinedText).trim()}</div>
+            )}
+          </div>
+        )}
       </div>
 
       {profile.notice && (
@@ -1492,6 +1633,7 @@ function TicketTab({
       {renderStatusSheet()}
       {renderShareSheet()}
       {renderGetSameModal()}
+      {renderBannerLightbox()}
     </>
   );
 }

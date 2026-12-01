@@ -202,6 +202,7 @@ export async function cleanupExpiredMaps(env, nowMs = Date.now(), options = {}) 
   const ts = Number.isFinite(Number(nowMs)) ? Math.trunc(Number(nowMs)) : Date.now();
   const topicCutoff = ts - TOPIC_MSG_MAP_TTL_SECONDS * 1000;
   const dmCutoff = ts - DM_MAP_TTL_SECONDS * 1000;
+  const spamHoldCutoff = ts - 30 * 86400 * 1000;
   const visitCutoffMonth = getVisitSeenCutoffMonth(ts);
 
   const mapRes = await db.batch([
@@ -209,6 +210,7 @@ export async function cleanupExpiredMaps(env, nowMs = Date.now(), options = {}) 
     db.prepare(`DELETE FROM dm_map WHERE created_at < ?`).bind(dmCutoff),
     db.prepare(`DELETE FROM rate_limits WHERE expires_at <= ?`).bind(ts),
     db.prepare(`DELETE FROM visit_seen WHERE month < ?`).bind(visitCutoffMonth),
+    db.prepare(`DELETE FROM spam_holds WHERE created_at < ?`).bind(spamHoldCutoff),
   ]);
 
   const retentionDays = normalizeChatRetentionDays(options?.retentionDays);

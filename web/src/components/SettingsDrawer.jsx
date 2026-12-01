@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 import { BRAND_SIGNATURE } from '../lib/brand.js';
+import QuotaSettingsCard from './QuotaSettingsCard.jsx';
 import { useI18n } from '../lib/i18n.jsx';
 import {
   LANGUAGE_OPTIONS,
@@ -39,6 +40,7 @@ import {
   addBlockedKeywordGroup,
   hasBlockedKeyword,
   removeBlockedKeywordGroup,
+  splitBlockedKeywords,
   toggleBlockedKeyword,
 } from '../lib/keywordPresets.js';
 import { confirmDialog, copyText, haptic, openExternalUrl } from '../lib/telegram.js';
@@ -439,6 +441,8 @@ export default function SettingsDrawer({
   const [alertNodes, setAlertNodes] = useState([]);
   const [loadingAlertNodes, setLoadingAlertNodes] = useState(false);
   const [sendingAlertTest, setSendingAlertTest] = useState(false);
+  const [spamModelStats, setSpamModelStats] = useState(null);
+  const [spamModelBusy, setSpamModelBusy] = useState(false);
 
   // Version check (Scheme A) & optional Fork 1-click sync (Scheme B)
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -799,6 +803,7 @@ export default function SettingsDrawer({
     maxMessages: 3,
     hours: 24,
     allowDomains: [],
+    notifyInChat: false,
   };
 
   const updateProbation = (patch) => {
@@ -813,6 +818,76 @@ export default function SettingsDrawer({
         },
       },
     }));
+  };
+
+  const defaultSmartFilter = {
+    enabled: true,
+    blockFirstLink: true,
+    aiLearning: true,
+  };
+
+  const updateSmartFilter = (patch) => {
+    setDraft((prev) => ({
+      ...prev,
+      pmBot: {
+        ...prev.pmBot,
+        smartFilter: {
+          ...defaultSmartFilter,
+          ...(prev.pmBot?.smartFilter || {}),
+          ...patch,
+        },
+      },
+    }));
+  };
+
+  useEffect(() => {
+    if (section !== 'modes') return undefined;
+    let cancelled = false;
+    apiRequest('/api/admin/spam-model')
+      .then((res) => {
+        if (!cancelled && res?.stats) setSpamModelStats(res.stats);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [section]);
+
+  const handleResetSpamModel = async () => {
+    if (spamModelBusy) return;
+    const ok = await confirmDialog(
+      L(
+        '确认清空本地 AI 自学习样本与权重？重置后不会影响屏蔽词与首条链接拦截规则。',
+        'Reset local AI spam samples and weights? Blocked keywords and first-message link rules are unaffected.'
+      )
+    );
+    if (!ok) return;
+    try {
+      setSpamModelBusy(true);
+      const res = await apiRequest('/api/admin/spam-model/reset', { method: 'POST', body: {} });
+      if (res?.stats) setSpamModelStats(res.stats);
+      haptic('success');
+      onToast(L('已重置本地 AI 学习模型', 'Local AI model reset'));
+    } catch (err) {
+      onToast(err?.message || L('重置失败', 'Reset failed'));
+    } finally {
+      setSpamModelBusy(false);
+    }
+  };
+
+  const handleResumeSpamModel = async () => {
+    if (spamModelBusy) return;
+    try {
+      setSpamModelBusy(true);
+      const res = await apiRequest('/api/admin/spam-model/resume', { method: 'POST', body: {} });
+      if (res?.stats) setSpamModelStats(res.stats);
+      haptic('success');
+      onToast(L('已恢复本地 AI 自动收件', 'Local AI auto-hold resumed'));
+    } catch (err) {
+      onToast(err?.message || L('操作失败', 'Action failed'));
+    } finally {
+      setSpamModelBusy(false);
+    }
   };
 
   const defaultProbeAlerts = {
@@ -1151,6 +1226,16 @@ export default function SettingsDrawer({
           },
         };
       }
+      if (payload.ui?.banner && typeof payload.ui.banner === 'object') {
+        const { hasFile: _bhf, previewUrl: _bpu, files: _bfiles, ...cleanBn } = payload.ui.banner;
+        payload.ui = {
+          ...payload.ui,
+          banner: {
+            ...cleanBn,
+            baseUpdatedAt: Number(adminConfig?.ui?.banner?.updatedAt || 0),
+          },
+        };
+      }
       const res = await apiRequest('/api/admin/config', {
         method: 'PUT',
         body: payload,
@@ -1313,6 +1398,95 @@ export default function SettingsDrawer({
                 random: nextWp.random !== false,
               },
             });
+          };
+          const bn = {
+            mode: 'off',
+            url: '',
+            hasFile: false,
+            files: [],
+            updatedAt: 0,
+            previewUrl: '',
+            fx: 50,
+            fy: 30,
+            ratio: 0,
+            ...(draft.ui?.banner || {}),
+          };
+          const bnPrimaryFile = Array.isArray(bn.files) && bn.files.length > 0 ? bn.files[0] : null;
+          const bnCleanUrl = /^https:\/\/[^\s"'<>\\)]+$/i.test(String(bn.url || '').trim())
+            ? String(bn.url || '').trim()
+            : '';
+          const bnPreviewSrc =
+            bn.mode === 'url'
+              ? bnCleanUrl
+              : bn.mode === 'telegram'
+                ? bnPrimaryFile?.previewUrl || (bn.hasFile ? bn.previewUrl : '')
+                : '';
+          const bnNaturalRatio =
+            bn.mode === 'telegram' && bnPrimaryFile?.width > 0 && bnPrimaryFile?.height > 0
+              ? bnPrimaryFile.width / bnPrimaryFile.height
+              : Number(bn.ratio || 0);
+          const bnPreviewRatio =
+            bnNaturalRatio > 0 ? Math.min(Math.max(Number(bnNaturalRatio.toFixed(3)), 2.5), 3.4) : 2.8;
+          const updateBanner = (patch, { silent = false } = {}) => {
+            if (!silent) haptic('light');
+            const nextBn = { ...bn, ...patch };
+            if (patch.clearFile) {
+              nextBn.hasFile = false;
+              nextBn.files = [];
+              nextBn.previewUrl = '';
+              if (nextBn.mode === 'telegram') nextBn.mode = 'off';
+            }
+            if (patch.url !== undefined && String(patch.url || '').trim() !== String(bn.url || '').trim()) {
+              nextBn.ratio = 0;
+            }
+            if (
+              Array.isArray(nextBn.files) &&
+              nextBn.files.length > 0 &&
+              (patch.fx !== undefined || patch.fy !== undefined)
+            ) {
+              nextBn.files = nextBn.files.map((f, idx) =>
+                idx === 0 ? { ...f, fx: nextBn.fx, fy: nextBn.fy } : f
+              );
+            }
+            setDraft((prev) => ({
+              ...prev,
+              ui: {
+                ...(prev.ui || {}),
+                banner: nextBn,
+              },
+            }));
+            const nextPrimary = Array.isArray(nextBn.files) && nextBn.files.length > 0 ? nextBn.files[0] : null;
+            const nextCleanUrl = /^https:\/\/[^\s"'<>\\)]+$/i.test(String(nextBn.url || '').trim())
+              ? String(nextBn.url || '').trim()
+              : '';
+            const nextSrc =
+              nextBn.mode === 'url'
+                ? nextCleanUrl
+                : nextBn.mode === 'telegram'
+                  ? nextPrimary?.previewUrl || (nextBn.hasFile ? nextBn.previewUrl : '')
+                  : '';
+            const nextNatRatio =
+              nextBn.mode === 'telegram' && nextPrimary?.width > 0 && nextPrimary?.height > 0
+                ? nextPrimary.width / nextPrimary.height
+                : Number(nextBn.ratio || 0);
+            const nextAspect =
+              nextNatRatio > 0 ? Math.min(Math.max(Number(nextNatRatio.toFixed(3)), 2.5), 3.4) : 2.8;
+            onPreviewAppearance?.({
+              banner: {
+                enabled: Boolean(nextSrc),
+                src: nextSrc,
+                fx: Math.min(Math.max(Math.round(Number(nextBn.fx ?? 50)), 0), 100),
+                fy: Math.min(Math.max(Math.round(Number(nextBn.fy ?? 30)), 0), 100),
+                aspectRatio: nextAspect,
+              },
+            });
+          };
+          const handleBannerFocalPick = (e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const nextFx = Math.min(Math.max(Math.round(((e.clientX - rect.left) / rect.width) * 100), 0), 100);
+            const nextFy = Math.min(Math.max(Math.round(((e.clientY - rect.top) / rect.height) * 100), 0), 100);
+            updateBanner({ fx: nextFx, fy: nextFy });
           };
           const themeMeta = getThemePresetMeta(themePreset);
           const dockMeta = getDockStyleMeta(dockStyle);
@@ -1761,6 +1935,207 @@ export default function SettingsDrawer({
                           </button>
                         );
                       })}
+                    </div>
+
+                    <div className="field-label" style={{ marginTop: 16, marginBottom: 8 }}>
+                      {L('名片顶部图片签名栏（内嵌圆角画框 · 仅个人名片）', 'Profile Top Image Banner (Inset Rounded Frame · Card Only)')}
+                    </div>
+                    <div className="wallpaper-settings-box">
+                      <div className="pet-mode-row" style={{ marginBottom: 8 }}>
+                        <button
+                          type="button"
+                          className={`pill ${bn.mode === 'off' ? 'rose' : ''}`}
+                          style={{ cursor: 'pointer' }}
+                          aria-pressed={bn.mode === 'off'}
+                          onClick={() => updateBanner({ mode: 'off', clearFile: false })}
+                        >
+                          {bn.mode === 'off' ? '✓ ' : ''}{L('关闭', 'Off')}
+                        </button>
+                        <button
+                          type="button"
+                          className={`pill ${bn.mode === 'url' ? 'rose' : ''}`}
+                          style={{ cursor: 'pointer' }}
+                          aria-pressed={bn.mode === 'url'}
+                          onClick={() => updateBanner({ mode: 'url', clearFile: false })}
+                        >
+                          {bn.mode === 'url' ? '✓ ' : ''}{L('图片链接', 'Image URL')}
+                        </button>
+                        <button
+                          type="button"
+                          className={`pill ${bn.mode === 'telegram' ? 'rose' : ''}`}
+                          style={{ cursor: bn.hasFile ? 'pointer' : 'not-allowed', opacity: bn.hasFile ? 1 : 0.55 }}
+                          disabled={!bn.hasFile}
+                          aria-pressed={bn.mode === 'telegram'}
+                          title={
+                            bn.hasFile
+                              ? L('使用通过 /settop 上传的 Telegram 图片', 'Use Telegram image uploaded via /settop')
+                              : L('请先在机器人私聊发送 /settop 上传一张图片', 'Send /settop in Bot DM first to upload an image')
+                          }
+                          onClick={() => updateBanner({ mode: 'telegram', clearFile: false })}
+                        >
+                          {bn.mode === 'telegram' ? '✓ ' : ''}{L('TG 发图 (/settop)', 'TG Photo (/settop)')}
+                        </button>
+                      </div>
+
+                      {!bn.hasFile && (
+                        <div className="field-hint" style={{ marginBottom: 8 }}>
+                          {L(
+                            '想免图床直接换名片签名栏？在机器人私聊发 /settop 并发送横幅或三联拼图照片即可。',
+                            'Want zero-host uploads? Send /settop with a horizontal photo or collage in Bot DM.'
+                          )}
+                        </div>
+                      )}
+
+                      {bn.mode === 'off' && bn.hasFile && (
+                        <div className="wallpaper-saved-row">
+                          <span>{L('已保留 /settop 上传的横幅，切回「TG 发图」即可复用', 'Uploaded /settop image kept; switch back anytime')}</span>
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-sm"
+                            onClick={() => updateBanner({ mode: 'off', clearFile: true })}
+                          >
+                            {L('彻底清除', 'Remove')}
+                          </button>
+                        </div>
+                      )}
+
+                      {bn.mode === 'url' && (
+                        <div className="field" style={{ marginBottom: 8 }}>
+                          <input
+                            type="url"
+                            className="input"
+                            style={{ fontSize: 12.5 }}
+                            placeholder={L(
+                              '填写单张静态 https:// 图片直链（建议宽横幅或三联拼图，不支持随机图接口）',
+                              'Enter a single static https:// image URL (horizontal banner or collage recommended)'
+                            )}
+                            value={bn.url || ''}
+                            onChange={(e) => updateBanner({ url: e.target.value }, { silent: true })}
+                          />
+                        </div>
+                      )}
+
+                      {bn.mode === 'telegram' && bn.hasFile && (
+                        <div className="wallpaper-saved-row" style={{ marginBottom: 8 }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>
+                              {L('已保存 Telegram 名片签名横幅', 'Telegram Profile Banner Saved')}
+                            </div>
+                            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              {L('私聊机器人再发 /settop 可直接替换图片', 'Send /settop in Bot DM to replace')}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-sm"
+                            onClick={() => updateBanner({ mode: 'off', clearFile: true })}
+                          >
+                            {L('彻底清除', 'Clear')}
+                          </button>
+                        </div>
+                      )}
+
+                      {bn.mode !== 'off' && bnPreviewSrc && (
+                        <div className="banner-focal-section">
+                          <div className="banner-focal-grid">
+                            <div className="banner-focal-col">
+                              <div className="banner-focal-caption">
+                                <span>{L('轻点图中人脸/主体定焦点', 'Tap face / subject to set focus')}</span>
+                                <span>{bn.fx}% · {bn.fy}%</span>
+                              </div>
+                              <div className="banner-focal-stage-wrap">
+                                <div
+                                  className="banner-focal-stage"
+                                  role="button"
+                                  tabIndex={0}
+                                  aria-label={L('点击图片设置焦点位置', 'Click image to choose focal point')}
+                                  onClick={handleBannerFocalPick}
+                                >
+                                  <img
+                                    src={bnPreviewSrc}
+                                    alt=""
+                                    className="banner-focal-source"
+                                    referrerPolicy="no-referrer"
+                                    onLoad={(e) => {
+                                      const nw = e.currentTarget?.naturalWidth || 0;
+                                      const nh = e.currentTarget?.naturalHeight || 0;
+                                      const urlWasEdited =
+                                        String(bn.url || '').trim() !== String(adminConfig?.ui?.banner?.url || '').trim();
+                                      if (bn.mode === 'url' && urlWasEdited && nw > 0 && nh > 0) {
+                                        const detected = Number((nw / nh).toFixed(3));
+                                        if (Math.abs(detected - Number(bn.ratio || 0)) > 0.02) {
+                                          updateBanner({ ratio: detected }, { silent: true });
+                                        }
+                                      }
+                                    }}
+                                  />
+                                  <span
+                                    className="banner-focal-pin"
+                                    style={{ left: `${bn.fx}%`, top: `${bn.fy}%` }}
+                                    aria-hidden="true"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="banner-focal-col">
+                              <div className="banner-focal-caption">
+                                <span>{L('名片画框实效预览', 'Card Frame Preview')}</span>
+                                <span>{bnPreviewRatio.toFixed(1)}:1</span>
+                              </div>
+                              <div className="banner-preview-card">
+                                <div
+                                  className="banner-preview-frame"
+                                  style={{ aspectRatio: String(bnPreviewRatio) }}
+                                >
+                                  <img
+                                    src={bnPreviewSrc}
+                                    alt=""
+                                    className="banner-preview-img"
+                                    style={{ objectPosition: `${bn.fx}% ${bn.fy}%` }}
+                                    referrerPolicy="no-referrer"
+                                  />
+                                </div>
+                                <div className="banner-preview-stub" aria-hidden="true">
+                                  <span className="banner-preview-avatar" />
+                                  <div className="banner-preview-lines">
+                                    <span />
+                                    <span />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="banner-focal-presets">
+                            {[
+                              { label: L('护人头（默认）', 'Portrait (Default)'), fx: 50, fy: 30 },
+                              { label: L('靠顶', 'Top'), fx: 50, fy: 15 },
+                              { label: L('居中', 'Center'), fx: 50, fy: 50 },
+                            ].map((preset) => {
+                              const active = bn.fx === preset.fx && bn.fy === preset.fy;
+                              return (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  className={`pill ${active ? 'rose' : ''}`}
+                                  style={{ cursor: 'pointer', fontSize: 11, padding: '3px 9px' }}
+                                  onClick={() => updateBanner({ fx: preset.fx, fy: preset.fy })}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="field-hint" style={{ marginTop: 8 }}>
+                        {L(
+                          '开启横幅后自动隐藏原「个人名片」侧栏并全宽平铺文案与按钮，右上角保留徽章；自动锁定 2.5:1～3.4:1 画幅防裁头，点击可看原图。',
+                          'Enabling a banner switches the card to full-width layout with the emblem in the header (hiding the stub label), locks 2.5:1–3.4:1 framing, and opens full image on tap.'
+                        )}
+                      </div>
                     </div>
 
                     <div className="field-label" style={{ marginTop: 16, marginBottom: 8 }}>
@@ -2862,6 +3237,12 @@ export default function SettingsDrawer({
                 <Lock size={15} /> {L('+ 私密常用站', '+ Private Bookmark')}
               </button>
             </div>
+
+            <QuotaSettingsCard
+              quotaDraft={draft.quota}
+              onChange={(nextQuota) => setDraft((prev) => ({ ...prev, quota: nextQuota }))}
+              onToast={onToast}
+            />
           </div>
         )}
 
@@ -3876,6 +4257,156 @@ export default function SettingsDrawer({
                 )}
 
                 {(() => {
+                  const sf = {
+                    ...defaultSmartFilter,
+                    ...(draft.pmBot.smartFilter || {}),
+                  };
+                  return (
+                    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                      <div className="list-row" style={{ paddingTop: 0 }}>
+                        <div className="row-main">
+                          <div className="row-title" style={{ fontSize: 13 }}>
+                            🔗 {L('首条消息含外链直接静默拦截', 'Silent Hold 1st-Message External Links')}
+                          </div>
+                          <div className="row-desc wrap">
+                            {L(
+                              '陌生人（你从未回复且未信任）发的第一条消息带非白名单链接或变形域名（如 evil[.]top），直接静默收入「拦截记录」，不进通知群也不拉黑，误拦随时一键补发。',
+                              'Strangers sending a non-allowlisted or obfuscated link on their very first message are silently held in Blocked Logs without pinging your group; recoverable in 1 tap.'
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={sf.blockFirstLink !== false}
+                          className={`switch ${sf.blockFirstLink !== false ? 'on' : ''}`}
+                          onClick={() => updateSmartFilter({ blockFirstLink: sf.blockFirstLink === false })}
+                        >
+                          <span className="switch-knob" />
+                        </button>
+                      </div>
+
+                      <div className="list-row">
+                        <div className="row-main">
+                          <div className="row-title" style={{ fontSize: 13 }}>
+                            🧠 {L('多族推销拦截与本地 AI 自学习', 'Smart Promo Shield & Local AI Learning')}
+                          </div>
+                          <div className="row-desc wrap">
+                            {L(
+                              '自动还原繁简/花体/表情隔断，将推销广告静默收入「拦截记录」；开启本地自学习后（需 D1，0 费用、数据不出库），达标后自动收件高置信推销，绝不擅自拉黑。',
+                              'Normalizes Traditional/homoglyph/emoji-split spam into silent holds; with D1 local online learning ($0, private), high-confidence promos are held automatically (never auto-banned).'
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={sf.enabled !== false}
+                          className={`switch ${sf.enabled !== false ? 'on' : ''}`}
+                          onClick={() => updateSmartFilter({ enabled: sf.enabled === false })}
+                        >
+                          <span className="switch-knob" />
+                        </button>
+                      </div>
+
+                      {sf.enabled !== false && (
+                        <div
+                          style={{
+                            background: 'var(--bg-subtle)',
+                            borderRadius: 14,
+                            padding: 10,
+                            marginTop: 6,
+                          }}
+                        >
+                          <div className="list-row" style={{ paddingTop: 0, paddingBottom: 6 }}>
+                            <div className="row-main">
+                              <div className="row-title" style={{ fontSize: 12.5 }}>
+                                {L('启用本地在线自学习（仅 D1）', 'Enable Local Online Self-Learning (D1)')}
+                              </div>
+                              <div className="row-desc wrap">
+                                {L(
+                                  '在「拦截记录」点「广告·拉黑」「误拦·放行」及日常回复熟客时自动增量学习；连续误拦 3 次自动熔断暂停。',
+                                  'Learns incrementally from Ban/Release taps and normal replies; auto-pauses after 3 consecutive AI false positives.'
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={sf.aiLearning !== false}
+                              className={`switch ${sf.aiLearning !== false ? 'on' : ''}`}
+                              onClick={() => updateSmartFilter({ aiLearning: sf.aiLearning === false })}
+                            >
+                              <span className="switch-knob" />
+                            </button>
+                          </div>
+
+                          {spamModelStats && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                                flexWrap: 'wrap',
+                                paddingTop: 8,
+                                borderTop: '1px solid var(--border)',
+                                fontSize: 11.5,
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                                  {!spamModelStats.d1Bound
+                                    ? L('当前为纯 KV 模式（绑定 D1 后自动开启自学习）', 'KV-only mode (bind D1 to activate local learning)')
+                                    : spamModelStats.pausedByBreaker
+                                      ? L('⚠️ 已触发误拦熔断暂停（仅影子打分）', '⚠️ Paused by false-positive circuit breaker')
+                                      : spamModelStats.active
+                                        ? L('✅ 本地 AI 模型已生效', '✅ Local AI Model Active')
+                                        : L('⏳ 样本积累中（达标前仅影子打分）', '⏳ Warming up (shadow scoring only)')}
+                                </span>
+                                {spamModelStats.d1Bound && (
+                                  <span>
+                                    {L(
+                                      `广告 ${spamModelStats.spamCount}/${spamModelStats.minSpam}（${spamModelStats.spamUids}/${spamModelStats.minUids} 人）· 正常 ${spamModelStats.hamCount}/${spamModelStats.minHam}（${spamModelStats.hamUids}/${spamModelStats.minUids} 人）`,
+                                      `Spam ${spamModelStats.spamCount}/${spamModelStats.minSpam} (${spamModelStats.spamUids}/${spamModelStats.minUids} users) · Normal ${spamModelStats.hamCount}/${spamModelStats.minHam} (${spamModelStats.hamUids}/${spamModelStats.minUids} users)`
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              {spamModelStats.d1Bound && (
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                  {spamModelStats.pausedByBreaker && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-soft btn-sm"
+                                      disabled={spamModelBusy}
+                                      onClick={handleResumeSpamModel}
+                                    >
+                                      {L('恢复启用', 'Resume')}
+                                    </button>
+                                  )}
+                                  {(spamModelStats.spamCount > 0 || spamModelStats.hamCount > 0) && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-soft btn-sm"
+                                      disabled={spamModelBusy}
+                                      onClick={handleResetSpamModel}
+                                    >
+                                      {L('重置学习', 'Reset')}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {(() => {
                   const prob = {
                     ...defaultProbation,
                     ...(draft.pmBot.probation || {}),
@@ -3890,8 +4421,8 @@ export default function SettingsDrawer({
                           </div>
                           <div className="row-desc wrap">
                             {L(
-                              '刚通过验证的访客，前几条消息如果带链接、@用户名、联系方式或是转发的，会先扣下等你审核，不会丢失。',
-                              'Holds early messages from newly verified visitors containing links, @mentions, contacts, or forwards for your approval.'
+                              '刚通过验证的访客，前几条消息如果带链接、@用户名、联系方式或是转发的，会默认静默扣进小程序「访客 → 待审核」，不打扰通知群也不建垃圾话题；明显群发广告或命中屏蔽词会直接静默拉黑。',
+                              'Silently holds early messages with links, @mentions, contacts, or forwards inside Mini App Review Queue without pinging your group; obvious ad blasts and blocked keywords are auto-banned.'
                             )}
                           </div>
                         </div>
@@ -3967,6 +4498,32 @@ export default function SettingsDrawer({
                               placeholder={L('例如：\ngithub.com\nexample.com', 'e.g.\ngithub.com\nexample.com')}
                             />
                           </div>
+
+                          <div
+                            className="list-row"
+                            style={{ marginTop: 8, paddingTop: 8, paddingBottom: 0, borderTop: '1px solid var(--border)' }}
+                          >
+                            <div className="row-main">
+                              <div className="row-title" style={{ fontSize: 12.5 }}>
+                                {L('同时向通知群 / 私聊推送待审核提醒', 'Also Push Review Alerts to Group / DM')}
+                              </div>
+                              <div className="row-desc wrap">
+                                {L(
+                                  '默认关闭（推荐）：避免广告文案通过通知群直接发到你眼前或提前建垃圾话题，打开小程序看角标审核即可。',
+                                  'Off by default (recommended): keeps review items quietly in Mini App without pushing spam previews or creating topics.'
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={Boolean(prob.notifyInChat)}
+                              className={`switch ${prob.notifyInChat ? 'on' : ''}`}
+                              onClick={() => updateProbation({ notifyInChat: !prob.notifyInChat })}
+                            >
+                              <span className="switch-knob" />
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -3976,7 +4533,15 @@ export default function SettingsDrawer({
                 <div className="field" style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
                   <div className="kw-field-head">
                     <label className="field-label" style={{ marginBottom: 0 }}>
-                      {L('广告屏蔽关键词（自动去零宽/全角/同形字混淆）', 'Blocked Spam Keywords (auto de-obfuscation)')}
+                      {L('广告屏蔽关键词（自动去零宽/全角/同形字/隔字混淆）', 'Blocked Spam Keywords (auto de-obfuscation)')}
+                      {(() => {
+                        const kwCount = splitBlockedKeywords(draft.pmBot.blockedKeywords || '').length;
+                        return kwCount > 0 ? (
+                          <span style={{ marginLeft: 6, color: 'var(--accent)', fontWeight: 600 }}>
+                            {L(`· 已解析 ${kwCount} 个词`, `· ${kwCount} active`)}
+                          </span>
+                        ) : null;
+                      })()}
                     </label>
                     {Boolean((draft.pmBot.blockedKeywords || '').trim()) && (
                       <button
@@ -4090,8 +4655,8 @@ export default function SettingsDrawer({
                   />
                   <div className="row-desc wrap" style={{ marginTop: 6 }}>
                     {L(
-                      '命中的消息会被直接丢弃，你和对方都不会收到提示。建议只添加广告特有的短语；熟人可设为永久信任，不受关键词限制。',
-                      'Matched messages are silently dropped with no notice. Only add ad-specific phrases; Trusted visitors bypass keyword filtering.'
+                      '务必用英文/中文逗号或换行分隔（不要只用空格分隔多个词）。命中的消息会被静默丢弃，未验证或观察期内的新访客命中时直接自动拉黑并记入「已拦截明细」；熟人可设为永久信任不受限制。',
+                      'Separate keywords with commas or newlines (not spaces alone). Matched messages are silently dropped; unverified or probation visitors are auto-banned and logged in Blocked Logs. Trusted visitors bypass filtering.'
                     )}
                   </div>
                 </div>

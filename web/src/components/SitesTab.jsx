@@ -1,18 +1,31 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, ExternalLink, Eye, EyeOff, Globe, Lock, Plus, Search, X } from 'lucide-react';
+import { Copy, ExternalLink, Eye, EyeOff, Gauge, Globe, Lock, Plus, Search, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 import { useI18n } from '../lib/i18n.jsx';
 import { localizeDefaultField } from '../lib/language.js';
 import { copyText, haptic, openExternalUrl } from '../lib/telegram.js';
+import QuotaCard from './QuotaCard.jsx';
 
 const ALL_CAT = '__all__';
 
-export default function SitesTab({ sites = [], isAdmin, onOpenSettings, onSitesUpdated, onToast }) {
+export default function SitesTab({
+  sites = [],
+  quotaHint = null,
+  isAdmin,
+  onOpenSettings,
+  onSitesUpdated,
+  onToast,
+}) {
   const { lang, L } = useI18n();
   const [selectedCat, setSelectedCat] = useState(ALL_CAT);
   const [visFilter, setVisFilter] = useState('all'); // all | public | private (admin only)
   const [search, setSearch] = useState('');
   const [togglingId, setTogglingId] = useState('');
+  const [subView, setSubView] = useState('sites'); // 'sites' | 'quota' (when placement === 'sites_segment')
+
+  const showQuota = Boolean(isAdmin && quotaHint?.enabled && quotaHint?.placement !== 'off');
+  const isSegmentMode = showQuota && quotaHint?.placement === 'sites_segment';
+  const effectiveSubView = isSegmentMode ? subView : 'sites';
 
   const counts = useMemo(() => {
     const priv = sites.filter((s) => s.visibility === 'private').length;
@@ -85,6 +98,48 @@ export default function SitesTab({ sites = [], isAdmin, onOpenSettings, onSitesU
 
   return (
     <>
+      {isSegmentMode && (
+        <div className="quota-segment-bar" role="tablist" aria-label={L('小站与 API 额度切换', 'Sites & API Quota')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveSubView === 'sites'}
+            className={`quota-segment-btn ${effectiveSubView === 'sites' ? 'active' : ''}`}
+            onClick={() => {
+              haptic('light');
+              setSubView('sites');
+            }}
+          >
+            <Globe size={14} />
+            <span>{L('个人小站', 'Sites')}</span>
+            <span className="quota-seg-count">{counts.total}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveSubView === 'quota'}
+            className={`quota-segment-btn ${effectiveSubView === 'quota' ? 'active' : ''}`}
+            onClick={() => {
+              haptic('light');
+              setSubView('quota');
+            }}
+          >
+            <Gauge size={14} />
+            <span>{quotaHint?.title || L('API 额度', 'API Quota')}</span>
+            <span className="quota-seg-count">{quotaHint?.itemCount || 0}</span>
+          </button>
+        </div>
+      )}
+
+      {effectiveSubView === 'quota' ? (
+        <QuotaCard
+          quotaHint={quotaHint}
+          mode="expanded"
+          onOpenSettings={onOpenSettings}
+          onToast={onToast}
+        />
+      ) : (
+        <>
       {/* Search bar & admin visibility controls (inline row on wide screens) */}
       {(isAdmin || sites.length >= 4) && (
         <div className="sites-toolbar">
@@ -272,6 +327,17 @@ export default function SitesTab({ sites = [], isAdmin, onOpenSettings, onSitesU
             );
           })}
         </div>
+      )}
+
+      {showQuota && quotaHint?.placement === 'sites_bottom' && !search.trim() && (
+        <QuotaCard
+          quotaHint={quotaHint}
+          mode="collapsible"
+          onOpenSettings={onOpenSettings}
+          onToast={onToast}
+        />
+      )}
+        </>
       )}
     </>
   );

@@ -26,6 +26,12 @@ import {
   normalizePetWidget,
 } from '../../web/src/lib/pets.js';
 import {
+  DEFAULT_QUOTA_CONFIG,
+  normalizeQuotaConfig,
+  sanitizeAdminPublicQuotaHint,
+  syncQuotaKeysFromIncoming,
+} from './quota.js';
+import {
   STATUS_STICKER_IDS,
   STATUS_TONES,
   normalizeStatusSticker,
@@ -144,6 +150,13 @@ export const DEFAULT_PROBATION = {
   maxMessages: 3, // 1–20
   hours: 24, // 1–168
   allowDomains: [], // 链接白名单，例如 ['github.com', 'example.com']，匹配域名本身及其子域名
+  notifyInChat: false, // 默认静默收进小程序「访客 → 待审核」，不往通知群/私聊发广告正文、不提前建话题
+};
+
+export const DEFAULT_SMART_FILTER = {
+  enabled: true, // 多族推销证据静默拦截（收入「拦截记录」，绝不自动拉黑）
+  blockFirstLink: true, // 陌生人首条消息含非白名单链接直接静默收入「拦截记录」（不进通知群、不建话题、可一键补发）
+  aiLearning: true, // D1 本地在线自学习（样本达标后高置信+旁证静默收入「拦截记录」，绝不自动拉黑）
 };
 
 export const DEFAULT_MUSIC = {
@@ -364,6 +377,231 @@ export function normalizeWallpaper(base, override, options = {}) {
   };
 }
 
+export const BANNER_MODES = ['off', 'url', 'telegram'];
+export const MAX_BANNER_FILES = 6;
+export const DEFAULT_BANNER_FOCAL_X = 50;
+export const DEFAULT_BANNER_FOCAL_Y = 30;
+export const DEFAULT_BANNER_RATIO = 2.8;
+export const MIN_BANNER_RATIO = 2.5;
+export const MAX_BANNER_RATIO = 3.4;
+export const DEFAULT_BANNER = {
+  mode: 'off', // off | url | telegram
+  url: '', // single static https:// image URL
+  fileId: '', // backward-compatible primary Telegram file_id (= files[0].fileId)
+  files: [], // server-owned TG banners: [{ id, fileId, width, height, fx, fy, updatedAt }]
+  fx: DEFAULT_BANNER_FOCAL_X, // 0..100 focal X %
+  fy: DEFAULT_BANNER_FOCAL_Y, // 0..100 focal Y % (portrait-friendly bias toward faces)
+  ratio: 0, // optional natural width/height ratio (0 = auto)
+  updatedAt: 0,
+};
+
+export function normalizeBannerUrl(raw) {
+  return normalizeWallpaperUrl(raw);
+}
+
+export function clampBannerFocal(raw, fallback = 50) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.round(n), 0), 100);
+}
+
+export function clampBannerAspectRatio(rawRatio) {
+  const n = Number(rawRatio);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_BANNER_RATIO;
+  return Math.min(Math.max(Number(n.toFixed(3)), MIN_BANNER_RATIO), MAX_BANNER_RATIO);
+}
+
+function normalizeBannerNaturalRatio(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0.1 || n > 20) return 0;
+  return Number(n.toFixed(3));
+}
+
+function normalizeBannerDim(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(Math.trunc(n), 16000);
+}
+
+function normalizeBannerFileItem(raw, fallbackTs = 0, fallbackFx = DEFAULT_BANNER_FOCAL_X, fallbackFy = DEFAULT_BANNER_FOCAL_Y) {
+  if (!raw || typeof raw !== 'object') return null;
+  const fileId = normalizeWallpaperFileId(raw.fileId);
+  if (!fileId) return null;
+  const rawId = String(raw.id || '').trim().toLowerCase();
+  const id = /^bn_[a-z0-9]{4,16}$/.test(rawId)
+    ? rawId
+    : `bn_${Array.from(fileId.slice(-8))
+        .map((c) => c.charCodeAt(0).toString(16))
+        .join('')
+        .slice(0, 10)}`;
+  const width = normalizeBannerDim(raw.width);
+  const height = normalizeBannerDim(raw.height);
+  const fx = clampBannerFocal(raw.fx, fallbackFx);
+  const fy = clampBannerFocal(raw.fy, fallbackFy);
+  const updatedAt =
+    Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0
+      ? Math.trunc(Number(raw.updatedAt))
+      : fallbackTs || 1;
+  return { id, fileId, width, height, fx, fy, updatedAt };
+}
+
+function normalizeBannerFilesList(
+  rawFiles,
+  fallbackFileId = '',
+  fallbackUpdatedAt = 0,
+  fallbackFx = DEFAULT_BANNER_FOCAL_X,
+  fallbackFy = DEFAULT_BANNER_FOCAL_Y
+) {
+  const out = [];
+  const seenFileIds = new Set();
+  const seenIds = new Set();
+  const push = (item) => {
+    const clean = normalizeBannerFileItem(item, fallbackUpdatedAt, fallbackFx, fallbackFy);
+    if (!clean || seenFileIds.has(clean.fileId)) return;
+    let id = clean.id;
+    let suffix = 1;
+    while (seenIds.has(id)) {
+      id = `${clean.id.slice(0, 14)}${suffix}`;
+      suffix += 1;
+    }
+    seenFileIds.add(clean.fileId);
+    seenIds.add(id);
+    out.push({ ...clean, id });
+  };
+  if (Array.isArray(rawFiles)) {
+    for (const item of rawFiles) {
+      push(item);
+      if (out.length >= MAX_BANNER_FILES) break;
+    }
+  }
+  if (out.length === 0 && fallbackFileId) {
+    push({
+      id: 'bn_primary',
+      fileId: fallbackFileId,
+      fx: fallbackFx,
+      fy: fallbackFy,
+      updatedAt: fallbackUpdatedAt || 1,
+    });
+  }
+  return out.slice(0, MAX_BANNER_FILES);
+}
+
+export function normalizeBanner(base, override, options = {}) {
+  const allowServerFile = Boolean(options?.allowServerFile);
+  const srcBase = base && typeof base === 'object' ? base : DEFAULT_BANNER;
+
+  const baseFileId = normalizeWallpaperFileId(srcBase.fileId);
+  const baseUpdatedAt =
+    Number.isFinite(Number(srcBase.updatedAt)) && Number(srcBase.updatedAt) > 0
+      ? Math.trunc(Number(srcBase.updatedAt))
+      : 0;
+  const baseFx = clampBannerFocal(srcBase.fx, DEFAULT_BANNER_FOCAL_X);
+  const baseFy = clampBannerFocal(srcBase.fy, DEFAULT_BANNER_FOCAL_Y);
+  const baseFiles = normalizeBannerFilesList(srcBase.files, baseFileId, baseUpdatedAt, baseFx, baseFy);
+  const effectiveBaseFileId = baseFiles[0]?.fileId || '';
+  const baseUrl = normalizeBannerUrl(srcBase.url);
+  const baseModeRaw = String(srcBase.mode || 'off').trim().toLowerCase();
+  const baseMode = BANNER_MODES.includes(baseModeRaw) ? baseModeRaw : 'off';
+  const baseRatio = normalizeBannerNaturalRatio(srcBase.ratio);
+
+  if (!override || typeof override !== 'object') {
+    const safeMode = baseMode === 'telegram' && baseFiles.length === 0 ? 'off' : baseMode;
+    return {
+      mode: safeMode,
+      url: baseUrl,
+      fileId: effectiveBaseFileId,
+      files: baseFiles,
+      fx: baseFx,
+      fy: baseFy,
+      ratio: baseRatio,
+      updatedAt: baseUpdatedAt,
+    };
+  }
+
+  // Guard against stale Settings overwriting (or clearing!) a newer `/setbanner` upload sent while Settings was open
+  const hasBaseStamp =
+    !allowServerFile &&
+    override.baseUpdatedAt !== undefined &&
+    override.baseUpdatedAt !== null &&
+    Number.isFinite(Number(override.baseUpdatedAt));
+  const serverHasNewerUpload = hasBaseStamp && baseUpdatedAt > Number(override.baseUpdatedAt);
+
+  const clearFile = Boolean(override.clearFile) && !serverHasNewerUpload;
+  let files = baseFiles.map((f) => ({ ...f }));
+  let updatedAt = baseUpdatedAt;
+
+  if (clearFile) {
+    files = [];
+    updatedAt = Date.now();
+  } else if (allowServerFile && (override.files !== undefined || override.fileId !== undefined)) {
+    const incomingFx = clampBannerFocal(override.fx, DEFAULT_BANNER_FOCAL_X);
+    const incomingFy = clampBannerFocal(override.fy, DEFAULT_BANNER_FOCAL_Y);
+    files =
+      override.files !== undefined
+        ? normalizeBannerFilesList(override.files, '', Number(override.updatedAt) || baseUpdatedAt, incomingFx, incomingFy)
+        : normalizeBannerFilesList(
+            [],
+            normalizeWallpaperFileId(override.fileId),
+            Number(override.updatedAt) || baseUpdatedAt,
+            incomingFx,
+            incomingFy
+          );
+    if (Number.isFinite(Number(override.updatedAt)) && Number(override.updatedAt) > 0) {
+      updatedAt = Math.trunc(Number(override.updatedAt));
+    }
+  }
+
+  const fileId = files[0]?.fileId || '';
+  const rawMode = serverHasNewerUpload
+    ? baseMode
+    : override.mode !== undefined
+      ? String(override.mode || 'off').trim().toLowerCase()
+      : baseMode;
+  let mode = BANNER_MODES.includes(rawMode) ? rawMode : baseMode;
+  if (mode === 'telegram' && files.length === 0) {
+    mode = 'off';
+  }
+
+  const url = override.url !== undefined ? normalizeBannerUrl(override.url) : baseUrl;
+  const fx = serverHasNewerUpload
+    ? baseFx
+    : override.fx !== undefined
+      ? clampBannerFocal(override.fx, baseFx)
+      : allowServerFile && files[0]
+        ? files[0].fx
+        : baseFx;
+  const fy = serverHasNewerUpload
+    ? baseFy
+    : override.fy !== undefined
+      ? clampBannerFocal(override.fy, baseFy)
+      : allowServerFile && files[0]
+        ? files[0].fy
+        : baseFy;
+
+  if (!serverHasNewerUpload && files.length > 0 && (override.fx !== undefined || override.fy !== undefined)) {
+    files[0] = { ...files[0], fx, fy };
+  }
+
+  let ratio = baseRatio;
+  if (override.ratio !== undefined) {
+    ratio = normalizeBannerNaturalRatio(override.ratio);
+  } else if (override.url !== undefined && url !== baseUrl) {
+    ratio = 0;
+  }
+
+  return {
+    mode,
+    url,
+    fileId,
+    files,
+    fx,
+    fy,
+    ratio,
+    updatedAt,
+  };
+}
+
 export const DEFAULT_NAV_ORDER = ['profile', 'sites', 'probe', 'visitors', 'leaderboard'];
 
 export function normalizeNavOrder(raw) {
@@ -448,6 +686,7 @@ export const DEFAULT_CONFIG = {
     billingVisibility: 'admin', // admin | public (price, expiry & remaining value default to owner-only)
     alerts: structuredClone(DEFAULT_PROBE_ALERTS),
   },
+  quota: structuredClone(DEFAULT_QUOTA_CONFIG),
   community: {
     enableCheckin: false, // 个人名片模式默认关闭；群社区部署时可一键开启
     showBadges: true, // 是否在票根页展示成就徽章墙，可单独隐藏
@@ -489,6 +728,7 @@ export const DEFAULT_CONFIG = {
     chatRetentionDays: 0, // 0 = 永久 | 365 = 1 年 | 180 = 6 个月（仅绑定 D1 时生效）
     showVisitorAvatarInCard: false,
     probation: structuredClone(DEFAULT_PROBATION),
+    smartFilter: structuredClone(DEFAULT_SMART_FILTER),
   },
   updater: {
     forkRepo: '', // e.g. "yourname/rose-panel-bot"
@@ -506,6 +746,7 @@ export const DEFAULT_CONFIG = {
     petTabs: [...DEFAULT_PET_TABS], // profile | sites | probe | visitors
     petGreeting: '',
     wallpaper: structuredClone(DEFAULT_WALLPAPER),
+    banner: structuredClone(DEFAULT_BANNER),
   },
 };
 
@@ -716,6 +957,17 @@ export function normalizeProbation(baseProbation = DEFAULT_PROBATION, override =
     maxMessages: clampInt(ov.maxMessages ?? base.maxMessages, 1, 20, DEFAULT_PROBATION.maxMessages),
     hours: clampInt(ov.hours ?? base.hours, 1, 168, DEFAULT_PROBATION.hours),
     allowDomains,
+    notifyInChat: Boolean(ov.notifyInChat ?? base.notifyInChat ?? DEFAULT_PROBATION.notifyInChat),
+  };
+}
+
+export function normalizeSmartFilter(baseFilter = DEFAULT_SMART_FILTER, override = null) {
+  const base = baseFilter && typeof baseFilter === 'object' ? baseFilter : DEFAULT_SMART_FILTER;
+  const ov = override && typeof override === 'object' ? override : {};
+  return {
+    enabled: (ov.enabled ?? base.enabled) !== false,
+    blockFirstLink: (ov.blockFirstLink ?? base.blockFirstLink) !== false,
+    aiLearning: (ov.aiLearning ?? base.aiLearning) !== false,
   };
 }
 
@@ -814,6 +1066,7 @@ export function mergeConfig(base, override) {
     cloned.probe.alerts = normalizeProbeAlerts(DEFAULT_PROBE_ALERTS, cloned.probe.alerts);
     cloned.pmBot.chatRetentionDays = normalizeChatRetentionDays(cloned.pmBot?.chatRetentionDays);
     cloned.pmBot.probation = normalizeProbation(DEFAULT_PROBATION, cloned.pmBot?.probation);
+    cloned.pmBot.smartFilter = normalizeSmartFilter(DEFAULT_SMART_FILTER, cloned.pmBot?.smartFilter);
     cloned.music = normalizeMusic(DEFAULT_MUSIC, cloned.music);
     cloned.ui = {
       navOrder: normalizeNavOrder(cloned.ui?.navOrder),
@@ -825,6 +1078,7 @@ export function mergeConfig(base, override) {
       petTabs: normalizePetTabs(cloned.ui?.petTabs),
       petGreeting: normalizePetGreeting(cloned.ui?.petGreeting),
       wallpaper: normalizeWallpaper(cloned.ui?.wallpaper),
+      banner: normalizeBanner(cloned.ui?.banner),
     };
     cloned.siteOrigin = String(cloned.siteOrigin || '').trim();
     return cloned;
@@ -913,11 +1167,13 @@ export function mergeConfig(base, override) {
         override.pmBot?.chatRetentionDays ?? base.pmBot?.chatRetentionDays
       ),
       probation: normalizeProbation(base.pmBot?.probation, override.pmBot?.probation),
+      smartFilter: normalizeSmartFilter(base.pmBot?.smartFilter, override.pmBot?.smartFilter),
     },
     updater: {
       ...base.updater,
       ...(override.updater || {}),
     },
+    quota: normalizeQuotaConfig(override.quota !== undefined ? override.quota : base.quota),
     music: normalizeMusic(base.music, override.music),
     ui: {
       navOrder: normalizeNavOrder(override.ui?.navOrder ?? base.ui?.navOrder),
@@ -929,6 +1185,7 @@ export function mergeConfig(base, override) {
       petTabs: normalizePetTabs(override.ui?.petTabs ?? base.ui?.petTabs),
       petGreeting: normalizePetGreeting(override.ui?.petGreeting ?? base.ui?.petGreeting),
       wallpaper: normalizeWallpaper(base.ui?.wallpaper, override.ui?.wallpaper, { allowServerFile: true }),
+      banner: normalizeBanner(base.ui?.banner, override.ui?.banner, { allowServerFile: true }),
     },
     botUsername: String(override.botUsername ?? base.botUsername ?? '')
       .trim()
@@ -966,7 +1223,6 @@ export async function loadPanelConfig(env) {
   }
   // PROBE_* are the generic names; KOMARI_* are kept for backward compatibility
   const envProbeUrl = env.PROBE_URL || env.KOMARI_URL;
-  const envProbeKey = env.PROBE_API_KEY || env.KOMARI_API_KEY;
   const envProbeProvider = String(env.PROBE_PROVIDER || '').trim().toLowerCase();
   if (!saved?.probe?.provider && PROBE_PROVIDER_IDS.includes(envProbeProvider)) {
     merged.probe.provider = envProbeProvider;
@@ -977,9 +1233,9 @@ export async function loadPanelConfig(env) {
   if (!merged.probe.publicUrl && (merged.probe.url || envProbeUrl)) {
     merged.probe.publicUrl = merged.probe.url || envProbeUrl;
   }
-  if (!merged.probe.apiKey && envProbeKey) {
-    merged.probe.apiKey = envProbeKey;
-  }
+  // NOTE: Intentionally do NOT copy env.PROBE_API_KEY / env.KOMARI_API_KEY into merged.probe.apiKey
+  // so saving Settings never persists an environment Secret in plaintext inside KV.
+  // Runtime fallback is resolved inside komari.js when probe.apiKey is empty.
   if (saved?.community?.enableCheckin === undefined && env.ENABLE_CHECKIN !== undefined) {
     merged.community.enableCheckin = String(env.ENABLE_CHECKIN).toLowerCase() === 'true';
   }
@@ -1060,6 +1316,28 @@ export async function loadWallpaperConfigFast(env) {
   };
 }
 
+export async function loadBannerConfigFast(env) {
+  const saved = await safeGetJSON(env?.TOPIC_MAP, CONFIG_KV_KEY, null);
+  return normalizeBanner(saved?.ui?.banner);
+}
+
+function extractUrlOriginSafe(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const withScheme = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+    return new URL(withScheme).origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function isSameUrlOrigin(urlA, urlB) {
+  const originA = extractUrlOriginSafe(urlA);
+  const originB = extractUrlOriginSafe(urlB);
+  return Boolean(originA && originB && originA === originB);
+}
+
 export async function savePanelConfig(env, nextConfig, options = {}) {
   const runSave = async () => {
     const current = await loadPanelConfig(env);
@@ -1079,10 +1357,19 @@ export async function savePanelConfig(env, nextConfig, options = {}) {
 
     const merged = mergeConfig(current, effectiveNext);
 
-    // Preserve stored secrets if admin sent masked placeholder
+    // Preserve stored secrets if admin sent masked placeholder — ONLY when probe origin did not change
     if (nextConfig?.probe?.apiKey === '********') {
-      merged.probe.apiKey = current.probe.apiKey;
+      const originChanged =
+        Boolean(current.probe.url) &&
+        Boolean(merged.probe.url) &&
+        !isSameUrlOrigin(current.probe.url, merged.probe.url);
+      merged.probe.apiKey = originChanged ? '' : current.probe.apiKey;
     }
+    // Sync isolated `quota:keys` KV store (keys NEVER enter `config:panel`)
+    if (nextConfig?.quota && typeof nextConfig.quota === 'object' && Array.isArray(nextConfig.quota.items)) {
+      await syncQuotaKeysFromIncoming(env, current.quota?.items || [], nextConfig.quota.items);
+    }
+    merged.quota = normalizeQuotaConfig(merged.quota);
     if (nextConfig?.updater?.githubToken === '********') {
       merged.updater.githubToken = current.updater.githubToken;
     }
@@ -1156,6 +1443,7 @@ export async function savePanelConfig(env, nextConfig, options = {}) {
       ? merged.pmBot.stickerChallenges.filter((item) => item?.fileId && item?.question && item?.answer).slice(0, 40)
       : [];
     merged.pmBot.probation = normalizeProbation(DEFAULT_PROBATION, merged.pmBot.probation);
+    merged.pmBot.smartFilter = normalizeSmartFilter(DEFAULT_SMART_FILTER, merged.pmBot.smartFilter);
     merged.music = normalizeMusic(DEFAULT_MUSIC, merged.music);
     merged.ui = {
       navOrder: normalizeNavOrder(merged.ui?.navOrder),
@@ -1168,6 +1456,9 @@ export async function savePanelConfig(env, nextConfig, options = {}) {
       petGreeting: normalizePetGreeting(merged.ui?.petGreeting),
       wallpaper: normalizeWallpaper(current.ui?.wallpaper, nextConfig?.ui?.wallpaper, {
         allowServerFile: Boolean(options?.allowServerWallpaper),
+      }),
+      banner: normalizeBanner(current.ui?.banner, nextConfig?.ui?.banner, {
+        allowServerFile: Boolean(options?.allowServerBanner),
       }),
     };
 
@@ -1427,20 +1718,51 @@ export function sanitizePublicConfig(config, env, isAdmin = false, requestOrigin
           random: wp.random !== false,
         };
       })(),
+      banner: (() => {
+        const bn = normalizeBanner(config.ui?.banner);
+        const primaryFile = bn.files[0] || null;
+        const src =
+          bn.mode === 'url'
+            ? bn.url
+            : bn.mode === 'telegram' && primaryFile
+              ? `/api/banner?id=${encodeURIComponent(primaryFile.id)}&v=${primaryFile.updatedAt || bn.updatedAt || 1}`
+              : '';
+        const width = bn.mode === 'telegram' ? Number(primaryFile?.width || 0) : 0;
+        const height = bn.mode === 'telegram' ? Number(primaryFile?.height || 0) : 0;
+        const fx = bn.mode === 'telegram' && primaryFile ? primaryFile.fx : bn.fx;
+        const fy = bn.mode === 'telegram' && primaryFile ? primaryFile.fy : bn.fy;
+        const rawRatio = width > 0 && height > 0 ? width / height : Number(bn.ratio || 0);
+        const aspectRatio = clampBannerAspectRatio(rawRatio);
+        return {
+          enabled: Boolean(src),
+          src,
+          fx,
+          fy,
+          aspectRatio,
+          ...(width > 0 && height > 0 ? { width, height } : {}),
+        };
+      })(),
     },
     music: publicMusic,
     shareUrl: resolveShareUrl(config, env, requestOrigin),
+    ...(sanitizeAdminPublicQuotaHint(config.quota, isAdmin)
+      ? { quota: sanitizeAdminPublicQuotaHint(config.quota, isAdmin) }
+      : {}),
     ...(publicVisitStats ? { visitStats: publicVisitStats } : {}),
   };
 }
 
 export function sanitizeAdminConfig(config, env = {}, inboxStatus = {}) {
   const cloned = structuredClone(config);
-  if (cloned.probe.apiKey) {
+  const hasStoredProbeKey = Boolean(cloned.probe.apiKey);
+  const hasEnvProbeKey = Boolean(env.PROBE_API_KEY || env.KOMARI_API_KEY);
+  if (hasStoredProbeKey || hasEnvProbeKey) {
     cloned.probe.apiKey = '********';
     cloned.probe.hasApiKey = true;
+    cloned.probe.keyFromEnv = !hasStoredProbeKey && hasEnvProbeKey;
   } else {
     cloned.probe.hasApiKey = false;
+    cloned.probe.keyFromEnv = false;
   }
   const hasStoredGhToken = Boolean(cloned.updater?.githubToken);
   const hasEnvGhToken = Boolean(env.GITHUB_UPDATE_TOKEN);
@@ -1456,11 +1778,22 @@ export function sanitizeAdminConfig(config, env = {}, inboxStatus = {}) {
   }
   cloned.pmBot.turnstileReady = Boolean(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET);
   cloned.d1Bound = Boolean(env.DB);
+  cloned.quota = normalizeQuotaConfig(config.quota);
   const wp = normalizeWallpaper(cloned.ui?.wallpaper);
   const adminFiles = wp.files.map((f) => ({
     id: f.id,
     updatedAt: f.updatedAt,
     previewUrl: `/api/wallpaper?id=${encodeURIComponent(f.id)}&v=${f.updatedAt || wp.updatedAt || 1}`,
+  }));
+  const bn = normalizeBanner(cloned.ui?.banner);
+  const adminBannerFiles = bn.files.map((f) => ({
+    id: f.id,
+    width: f.width,
+    height: f.height,
+    fx: f.fx,
+    fy: f.fy,
+    updatedAt: f.updatedAt,
+    previewUrl: `/api/banner?id=${encodeURIComponent(f.id)}&v=${f.updatedAt || bn.updatedAt || 1}`,
   }));
   cloned.ui = {
     ...(cloned.ui || {}),
@@ -1475,6 +1808,17 @@ export function sanitizeAdminConfig(config, env = {}, inboxStatus = {}) {
       blur: wp.blur,
       veil: wp.veil,
       random: wp.random !== false,
+    },
+    banner: {
+      mode: bn.mode,
+      url: bn.url,
+      hasFile: adminBannerFiles.length > 0,
+      files: adminBannerFiles,
+      updatedAt: bn.updatedAt,
+      previewUrl: adminBannerFiles[0]?.previewUrl || '',
+      fx: bn.fx,
+      fy: bn.fy,
+      ratio: bn.ratio,
     },
   };
   const normalizedMusic = normalizeMusic(DEFAULT_MUSIC, cloned.music);

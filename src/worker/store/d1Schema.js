@@ -2,7 +2,7 @@
 // Deployers never need to run manual SQL migrations: `ensureSchema(env)` runs idempotently
 // via `env.DB.batch([...])` and caches the resolved Promise per `env.DB` binding instance.
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 const SCHEMA_DDL_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS meta (
@@ -116,6 +116,39 @@ const SCHEMA_DDL_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_blocked_logs_time ON blocked_logs(created_at DESC, seq DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_blocked_logs_uid ON blocked_logs(uid)`,
+  `CREATE TABLE IF NOT EXISTS spam_holds (
+    id            TEXT PRIMARY KEY,
+    uid           TEXT NOT NULL DEFAULT '',
+    chat_id       TEXT NOT NULL DEFAULT '',
+    pm_message_id INTEGER NOT NULL DEFAULT 0,
+    name          TEXT NOT NULL DEFAULT '',
+    username      TEXT NOT NULL DEFAULT '',
+    reason        TEXT NOT NULL DEFAULT 'other',
+    detail        TEXT NOT NULL DEFAULT '',
+    full_text     TEXT NOT NULL DEFAULT '',
+    preview       TEXT NOT NULL DEFAULT '',
+    ai_score      REAL,
+    signals_json  TEXT NOT NULL DEFAULT '[]',
+    status        TEXT NOT NULL DEFAULT 'held',
+    learned_label TEXT NOT NULL DEFAULT '',
+    created_at    INTEGER NOT NULL,
+    resolved_at   INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_spam_holds_time ON spam_holds(created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_spam_holds_uid ON spam_holds(uid, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS spam_samples (
+    sample_hash   TEXT PRIMARY KEY,
+    uid           TEXT NOT NULL DEFAULT '',
+    hold_id       TEXT NOT NULL DEFAULT '',
+    label         INTEGER NOT NULL,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    weight        REAL NOT NULL DEFAULT 1.0,
+    features_json TEXT NOT NULL,
+    created_at    INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_spam_samples_time ON spam_samples(created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_spam_samples_uid ON spam_samples(uid, source)`,
+  `CREATE INDEX IF NOT EXISTS idx_spam_samples_hold ON spam_samples(hold_id)`,
 ];
 
 const schemaInitCache = new WeakMap();

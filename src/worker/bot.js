@@ -9,9 +9,19 @@ import {
   assessIncomingRisk,
   assessProbationRisk,
   checkCasBlacklist,
+  claimSpamHoldForRelease,
+  evaluateSpamEvidence,
   formatProbationReasons,
+  getSpamHoldById,
   recordBlockedSpam,
+  recordSpamHold,
+  updateSpamHoldStatus,
 } from './antispam.js';
+import {
+  recordLearningSample,
+  removeLearningSample,
+  scoreMessageWithLocalModel,
+} from './spamLearner.js';
 import { isUserAdmin, parseAdminIds } from './auth.js';
 import { getLeaderboard, getMemberTicket, performCheckin } from './checkin.js';
 import {
@@ -38,6 +48,7 @@ import {
   saveDmMessageMap,
 } from './inbox.js';
 import {
+  MAX_BANNER_BYTES,
   MAX_WALLPAPER_BYTES,
   WEBHOOK_ALLOWED_UPDATES,
   buildPanelButton,
@@ -94,6 +105,7 @@ export function buildBotCommandSets(cfg = {}) {
   const adminPrivateCommands = [
     ...privateCommands,
     { command: 'set', description: '设动态贴纸徽章（跟贴纸链接或直接发贴纸）' },
+    { command: 'settop', description: '设名片顶部图片签名横幅（回复图片或直接发图）' },
     { command: 'setbg', description: '设面板背景壁纸（回复图片或直接发图）' },
     { command: 'add', description: '添加表情包看图验证题（发贴纸再贴题目）' },
     { command: 'resetbadge', description: '恢复默认玫瑰票根徽章' },
@@ -111,6 +123,8 @@ export function buildBotCommandSets(cfg = {}) {
   return { privateCommands, groupCommands, adminPrivateCommands, supergroupAdminCommands };
 }
 export const WEBHOOK_UPDATES_REV = '1';
+export const BOT_COMMANDS_REV = '2';
+export const BOT_COMMANDS_REV_KEY = 'bot:commands_rev';
 export const VISITOR_REACTION_LIMIT_PER_MIN = 10;
 export const PROBATION_NOTIFY_COOLDOWN_SECONDS = 600;
 
@@ -649,6 +663,113 @@ async function applyCapturedWallpaper(env, requestOrigin, chatId, captured, conf
   });
 }
 
+function pickOptimalBannerPhoto(photos = []) {
+  const valid = photos.filter((p) => p?.file_id);
+  if (valid.length === 0) return null;
+  const sorted = [...valid].sort((a, b) => Number(a.width || 0) - Number(b.width || 0));
+  return sorted.find((p) => Number(p.width || 0) >= 1280) || sorted[sorted.length - 1];
+}
+
+function extractBannerFromMessage(msg) {
+  const candidates = [msg, msg?.reply_to_message].filter(Boolean);
+  for (const target of candidates) {
+    if (Array.isArray(target.photo) && target.photo.length > 0) {
+      const chosen = pickOptimalBannerPhoto(target.photo);
+      if (chosen?.file_id) {
+        return {
+          fileId: String(chosen.file_id),
+          fileSize: Number(chosen.file_size || 0),
+          width: Number(chosen.width || 0),
+          height: Number(chosen.height || 0),
+          isPhoto: true,
+        };
+      }
+    }
+    if (target.animation || target.video || target.sticker) {
+      return {
+        error: '签名横幅暂不支持动图 / 视频 / 贴纸，请发送静态图片（推荐直接发普通照片，或 ≤ 2 MB 的 JPG/PNG/WebP/AVIF 原图）。',
+      };
+    }
+    if (target.document?.file_id) {
+      const mime = String(target.document.mime_type || '').toLowerCase().trim();
+      const fileName = String(target.document.file_name || '').toLowerCase();
+      const validExt = /\.(?:jpe?g|png|webp|avif)$/i.test(fileName);
+      if (!ALLOWED_WALLPAPER_DOC_MIMES.has(mime) && !(mime === '' && validExt)) {
+        return {
+          error: '仅支持静态图片格式（JPG / PNG / WebP / AVIF），不支持动图、SVG 或其他文件。',
+        };
+      }
+      const size = Number(target.document.file_size || 0);
+      if (size > MAX_BANNER_BYTES) {
+        return {
+          error: '签名横幅位于首屏，原图文件限制 ≤ 2 MB。建议直接以普通「照片」发送（Telegram 会自动优化为高清省流图），或压缩为 WebP 后再发。',
+        };
+      }
+      return {
+        fileId: String(target.document.file_id),
+        fileSize: size,
+        width: 0,
+        height: 0,
+        isPhoto: false,
+      };
+    }
+  }
+  return null;
+}
+
+async function applyCapturedBanner(env, requestOrigin, chatId, captured) {
+  const updatedAt = Date.now();
+  const randId = `bn_${Math.floor(Math.random() * 0xffffffff)
+    .toString(16)
+    .padStart(8, '0')}`;
+  const width = Number(captured.width || 0);
+  const height = Number(captured.height || 0);
+  const ratio = width > 0 && height > 0 ? Number((width / height).toFixed(3)) : 0;
+  const nextFiles = [
+    {
+      id: randId,
+      fileId: captured.fileId,
+      width,
+      height,
+      fx: 50,
+      fy: 30,
+      updatedAt,
+    },
+  ];
+
+  await savePanelConfig(
+    env,
+    {
+      ui: {
+        banner: {
+          mode: 'telegram',
+          fileId: captured.fileId,
+          files: nextFiles,
+          fx: 50,
+          fy: 30,
+          ratio,
+          updatedAt,
+        },
+      },
+    },
+    { allowServerBanner: true }
+  );
+
+  await tgCall(env, 'sendMessage', {
+    chat_id: chatId,
+    text: [
+      `🎀 <b>名片顶部图片签名栏已生效！</b>`,
+      ``,
+      `• 已自动按人像友好焦点（偏上防裁头）适配外屏、分屏与宽屏比例。`,
+      `• 可在小程序 <b>⚙️ 设置 → 名片与外观</b> 里轻点图片微调焦点位置，或发 <code>/settop clear</code> 关闭。`,
+    ].join('\n'),
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [[buildPanelButton(env, requestOrigin, '⚙️ 打开设置调整焦点', { isGroup: false, query: 'settings=profile' })]],
+    },
+  });
+}
+
 async function applyCapturedStickersAsBadge(env, requestOrigin, chatId, captured, config) {
   const primary = captured.stickers[0];
   const existingSaved = Array.isArray(config.profile?.emblem?.savedStickers)
@@ -1031,6 +1152,331 @@ async function sendPendingReviewNotice(env, requestOrigin, tgUser, preview, reas
 }
 
 /**
+ * Best-effort automatic ham collection when the owner replies to a visitor (D1-only, capped per UID).
+ * Gives the local online learner real human conversation samples without requiring manual labeling.
+ */
+async function learnHamFromRepliedVisitor(env, targetUid, config = null) {
+  if (!env?.DB || !targetUid) return;
+  const uid = String(targetUid).trim();
+  if (!/^\d+$/.test(uid)) return;
+  const cfg = config || (await loadPanelConfig(env).catch(() => null));
+  if (cfg?.pmBot?.smartFilter?.aiLearning === false) return;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT text FROM messages
+       WHERE uid = ? AND sender = 'visitor' AND length(text) >= 4
+       ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(uid)
+      .first();
+    const text = String(row?.text || '').trim();
+    if (!text) return;
+    const risk = assessIncomingRisk({ text }, cfg?.pmBot || {});
+    if (risk.isBlockedKeyword || risk.isObviousSpamAd || risk.isPromoSpam) return;
+    await recordLearningSample(env, {
+      uid,
+      text,
+      label: 0,
+      source: 'owner_replied',
+      pmBotConfig: cfg?.pmBot || {},
+    });
+  } catch {
+    // Non-blocking best-effort learning
+  }
+}
+
+/**
+ * Evaluates smart anti-spam silent interception for strangers (`admin_msg_count === 0 && !isTrusted`):
+ *  1. `first_link`: first message containing any non-whitelisted URL (including dot-substituted URLs)
+ *  2. `promo_spam`: multi-family commercial promo/sales signals
+ *  3. `ai_spam`: D1 local online Logistic model (only when cold-start met, p >= 0.92, AND corroborated)
+ *
+ * Completely silent (zero sender reply, zero notification group ping, zero topic created, NEVER auto-bans).
+ * Persisted as a 30-day recoverable hold surfaced directly inside Mini App 「拦截记录」.
+ */
+async function checkAndApplySmartHold(env, msg, config, { risk = null, rec = null, isTrusted = false } = {}) {
+  if (!msg?.from?.id || msg.from.is_bot || isTrusted) return null;
+  const sf = config?.pmBot?.smartFilter || {};
+  if (sf.enabled === false && sf.blockFirstLink === false) return null;
+
+  const isStranger = Number(rec?.admin_msg_count || 0) === 0;
+  if (!isStranger) return null;
+
+  const isFirstMessage = Number(rec?.visitor_msg_count || rec?.msg_count || 0) === 0;
+  const ev = risk?.evidence || evaluateSpamEvidence(msg, config?.pmBot || {});
+  const fullText = ev.surfaces?.combinedText || String(msg.text || msg.caption || '');
+  const preview = buildReviewPreview(msg);
+
+  let aiRes = { prob: null, shouldHold: false };
+  if (env?.DB && sf.aiLearning !== false) {
+    aiRes = await scoreMessageWithLocalModel(env, msg, ev, {
+      isFirstMessage,
+      pmBotConfig: config?.pmBot || {},
+    }).catch(() => ({ prob: null, shouldHold: false }));
+  }
+
+  let holdReason = '';
+  let holdDetail = '';
+  let holdSignals = ev.families || [];
+
+  if (sf.blockFirstLink !== false && isFirstMessage && ev.hasUnallowedLink) {
+    holdReason = 'first_link';
+    const primary = ev.urlScan?.primaryUnallowedUrl;
+    const domLabel = primary?.registeredDomain || primary?.host || '外链';
+    const riskTag = primary?.reasons?.[0] && primary.reasons[0] !== '外部链接' ? ` · ${primary.reasons[0]}` : '';
+    holdDetail = `${domLabel}${riskTag}`;
+  } else if (sf.enabled !== false && ev.isPromoSpam) {
+    holdReason = 'promo_spam';
+    holdDetail = ev.promoSignal || '多族推销特征';
+  } else if (sf.enabled !== false && sf.aiLearning !== false && aiRes.shouldHold) {
+    holdReason = 'ai_spam';
+    const pct = Math.round((aiRes.prob || 0) * 100);
+    holdDetail = `AI ${pct}%${ev.corroborationLabel ? ` · ${ev.corroborationLabel}` : ''}`;
+    holdSignals = [...holdSignals, 'ai_model'];
+  }
+
+  if (!holdReason) return null;
+
+  // Persist hold best-effort; even if storage fails transiently, still return `{ held: true }`
+  // so intercepted spam is NEVER forwarded through to the owner.
+  const held = await recordSpamHold(env, config, {
+    user: msg.from,
+    chatId: msg.chat?.id ?? msg.from.id,
+    pmMessageId: msg.message_id || 0,
+    reason: holdReason,
+    detail: holdDetail,
+    fullText,
+    preview,
+    aiScore: aiRes.prob,
+    signals: holdSignals,
+  }).catch(() => null);
+  return { held: true, reason: holdReason, hold: held };
+}
+
+/**
+ * Resolves a silently intercepted hold from Mini App 「拦截记录」:
+ *  - `release` / `release_trust`: atomically claims hold (`held -> releasing`), replays original message
+ *    to owner (with text fallback + profile count update), rolls back to `held` if delivery fails,
+ *    unbans & clears probation, optionally permanently trusts visitor, and teaches local model `ham`.
+ *  - `ban`: bans UID (propagating real errors) and teaches local model `spam`.
+ *  - `undo`: removes learned sample & refits model cleanly; unbans if reverting a ban.
+ */
+export async function resolveSpamHold(env, requestOrigin, holdId, action, options = {}) {
+  const cleanId = String(holdId || '').trim();
+  if (!cleanId) throw new Error('缺少拦截记录 ID');
+  if (!['release', 'release_trust', 'ban', 'undo'].includes(action)) {
+    throw new Error('无效的操作类型');
+  }
+
+  const hold = await getSpamHoldById(env, cleanId);
+  if (!hold) throw new Error('未找到该拦截记录');
+
+  const uid = String(hold.uid || '').trim();
+  const cfg = options.config || (await loadPanelConfig(env).catch(() => null));
+  const aiLearningEnabled = cfg?.pmBot?.smartFilter?.aiLearning !== false;
+  const learn = options.learn !== false && aiLearningEnabled;
+
+  if (action === 'undo') {
+    let modelStats = null;
+    if (env?.DB) {
+      const removed = await removeLearningSample(env, { holdId: hold.id });
+      modelStats = removed?.stats || null;
+    }
+    let nextStatus = hold.status === 'released' ? 'released' : 'held';
+    if (hold.status === 'banned' && /^\d+$/.test(uid)) {
+      await applyVisitorAction(env, uid, 'unban');
+      nextStatus = 'held';
+    }
+    await updateSpamHoldStatus(env, hold.id, { status: nextStatus, learnedLabel: '' });
+    return {
+      ok: true,
+      action: 'undo',
+      status: nextStatus,
+      learnedLabel: '',
+      banned: false,
+      modelStats,
+    };
+  }
+
+  if (action === 'ban') {
+    if (/^\d+$/.test(uid)) {
+      await applyVisitorAction(env, uid, 'ban');
+    }
+    const wantLearn = learn && Boolean(env?.DB) && Boolean(hold.fullText);
+    let learnRes = null;
+    if (wantLearn) {
+      learnRes = await recordLearningSample(env, {
+        uid,
+        text: hold.fullText,
+        label: 1,
+        source: 'manual_ban',
+        holdId: hold.id,
+        previousReason: hold.reason,
+        pmBotConfig: cfg?.pmBot || {},
+      });
+    }
+    const learnedLabel = learnRes?.learned ? 'spam' : '';
+    await updateSpamHoldStatus(env, hold.id, { status: 'banned', learnedLabel });
+    return {
+      ok: true,
+      action: 'ban',
+      status: 'banned',
+      learnedLabel,
+      banned: true,
+      learned: Boolean(learnRes?.learned),
+      modelStats: learnRes?.stats || null,
+    };
+  }
+
+  // `release` or `release_trust`
+  if (hold.status === 'released' || hold.status === 'releasing') {
+    return {
+      ok: true,
+      action,
+      alreadyReleased: true,
+      delivered: false,
+      status: hold.status,
+      learnedLabel: hold.learnedLabel || '',
+      banned: false,
+      trusted: action === 'release_trust',
+      learned: false,
+      modelStats: null,
+    };
+  }
+
+  // Atomic CAS claim prevents concurrent double-taps from double-delivering the same message
+  const claimed = await claimSpamHoldForRelease(env, hold.id);
+  if (!claimed) {
+    return {
+      ok: true,
+      action,
+      alreadyReleased: true,
+      delivered: false,
+      status: 'released',
+      learnedLabel: hold.learnedLabel || '',
+      banned: false,
+      trusted: false,
+      learned: false,
+      modelStats: null,
+    };
+  }
+
+  let delivered = false;
+  if (/^\d+$/.test(uid)) {
+    const rec = await getStore(env).getVisitor(uid).catch(() => null);
+    const fromUser = {
+      id: Number(uid),
+      first_name: hold.name || rec?.first_name || '',
+      last_name: rec?.last_name || '',
+      username: hold.username || rec?.username || '',
+      language_code: rec?.language_code || '',
+    };
+    const syntheticMsg = {
+      from: fromUser,
+      chat: { id: Number(hold.chatId || uid) },
+      message_id: Number(hold.pmMessageId || 0),
+      text: hold.fullText || hold.preview || '',
+    };
+
+    if (syntheticMsg.message_id > 0) {
+      const res = await deliverVisitorMessage(env, requestOrigin, syntheticMsg, {
+        forwardToTopic: forwardMessageToTopic,
+      }).catch(() => ({ delivered: false }));
+      delivered = Boolean(res?.delivered);
+    }
+
+    // Fallback: if Telegram original message expired or was deleted, deliver full text cleanly into owner inbox
+    // and increment visitor_msg_count so the next message won't loop back into `first_link`.
+    if (!delivered && hold.fullText) {
+      const supergroupId = await resolveSupergroupId(env);
+      const mode = await resolveInboxMode(env, supergroupId);
+      const fallbackText = `📩 <b>已从拦截记录放行消息</b>\n访客：${escapeHtml(formatDisplayName({ ...fromUser, userId: uid }))} (<code>${escapeHtml(uid)}</code>)\n\n${escapeHtml(hold.fullText)}`;
+      if (mode === 'topic' && supergroupId) {
+        const { threadId } = await ensureVisitorTopic(env, requestOrigin, fromUser, hold.preview || '').catch(() => ({}));
+        if (threadId) {
+          const sent = await tgCall(env, 'sendMessage', {
+            chat_id: supergroupId,
+            message_thread_id: threadId,
+            text: fallbackText,
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+          }).catch(() => null);
+          if (sent?.ok) {
+            delivered = true;
+            await upsertVisitorProfile(env, fromUser, {
+              incrementMsg: true,
+              lastPreview: hold.preview || hold.fullText.slice(0, 100),
+              threadId,
+            }).catch(() => {});
+          }
+        }
+      } else if (mode === 'dm') {
+        const ownerId = getOwnerChatId(env);
+        if (ownerId) {
+          const sent = await tgCall(env, 'sendMessage', {
+            chat_id: Number(ownerId),
+            text: fallbackText,
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+          }).catch(() => null);
+          if (sent?.result?.message_id) {
+            await saveDmMessageMap(env, sent.result.message_id, uid).catch(() => {});
+            delivered = true;
+            await upsertVisitorProfile(env, fromUser, {
+              incrementMsg: true,
+              lastPreview: hold.preview || hold.fullText.slice(0, 100),
+            }).catch(() => {});
+          }
+        }
+      }
+    }
+  }
+
+  if (!delivered) {
+    // Roll back claim so the owner can retry after fixing inbox/bot settings
+    await updateSpamHoldStatus(env, hold.id, { status: 'held', learnedLabel: hold.learnedLabel || '' }).catch(() => {});
+    throw new Error('消息补发失败（可能尚未绑定通知群或机器人未启动），记录已保留可稍后重试');
+  }
+
+  if (/^\d+$/.test(uid) && env?.TOPIC_MAP) {
+    await env.TOPIC_MAP.delete(`banned:${uid}`).catch(() => {});
+    await env.TOPIC_MAP.delete(`probation:${uid}`).catch(() => {});
+    if (action === 'release_trust') {
+      await env.TOPIC_MAP.put(`verified:${uid}`, 'trusted').catch(() => {});
+    }
+    await invalidateVisitorSummaryCache(env).catch(() => {});
+  }
+
+  let learnRes = null;
+  if (learn && env?.DB && hold.fullText) {
+    learnRes = await recordLearningSample(env, {
+      uid,
+      text: hold.fullText,
+      label: 0,
+      source: 'manual_release',
+      holdId: hold.id,
+      previousReason: hold.reason,
+      pmBotConfig: cfg?.pmBot || {},
+    });
+  }
+  const learnedLabel = learnRes?.learned ? 'ham' : '';
+  await updateSpamHoldStatus(env, hold.id, { status: 'released', learnedLabel });
+
+  return {
+    ok: true,
+    action,
+    alreadyReleased: false,
+    delivered: true,
+    status: 'released',
+    learnedLabel,
+    banned: false,
+    trusted: action === 'release_trust',
+    learned: Boolean(learnRes?.learned),
+    modelStats: learnRes?.stats || null,
+  };
+}
+
+/**
  * Checks whether an incoming verified visitor message falls inside active probation.
  * Returns `true` when the message is held for admin review (caller MUST NOT forward).
  */
@@ -1062,7 +1508,11 @@ async function checkAndApplyProbation(env, requestOrigin, msg, config = null) {
       reasons: check.reasons,
       at: now,
     });
-    await sendPendingReviewNotice(env, requestOrigin, msg.from, preview, check.reasons).catch(() => {});
+    // Default quiet mode: keep held probation messages inside Mini App "访客 → 待审核" only,
+    // without creating garbage topics or forwarding ad copy to the notification group.
+    if (cfg?.pmBot?.probation?.notifyInChat === true) {
+      await sendPendingReviewNotice(env, requestOrigin, msg.from, preview, check.reasons).catch(() => {});
+    }
     return true;
   }
 
@@ -1120,6 +1570,15 @@ export async function reviewPendingVisitor(env, requestOrigin, targetUid, action
       username: rec?.username || '',
       preview: latestPending?.preview || '',
     });
+    if (env?.DB && cfg?.pmBot?.smartFilter?.aiLearning !== false && latestPending?.preview) {
+      await recordLearningSample(env, {
+        uid,
+        text: latestPending.preview,
+        label: 1,
+        source: 'manual_ban',
+        pmBotConfig: cfg?.pmBot || {},
+      }).catch(() => {});
+    }
     return { ok: true, alreadyHandled: false, action: 'ban', deliveredCount: 0, visitor };
   }
 
@@ -1147,6 +1606,16 @@ export async function reviewPendingVisitor(env, requestOrigin, targetUid, action
     if (delivered?.delivered) deliveredCount += 1;
   }
 
+  if (env?.DB && cfg?.pmBot?.smartFilter?.aiLearning !== false && pending[0]?.preview) {
+    await recordLearningSample(env, {
+      uid,
+      text: pending[0].preview,
+      label: 0,
+      source: 'manual_release',
+      pmBotConfig: cfg?.pmBot || {},
+    }).catch(() => {});
+  }
+
   const visitor = await getVisitorDetail(env, uid);
   return { ok: true, alreadyHandled: false, action: 'approve', deliveredCount, visitor };
 }
@@ -1159,6 +1628,7 @@ async function flushPendingMessages(env, requestOrigin, state, config = null) {
     !uid ||
     (await isUserAdmin(env, uid, tgCall)) ||
     (await env.TOPIC_MAP?.get(`verified:${uid}`)) === 'trusted';
+  const rec = uid ? await getStore(env).getVisitor(uid).catch(() => null) : null;
   for (const item of pending) {
     const replayedMsg = {
       from: state.user,
@@ -1173,6 +1643,26 @@ async function flushPendingMessages(env, requestOrigin, state, config = null) {
       document: item.document || null,
     };
     if (!skipProbation) {
+      const replayRisk = assessIncomingRisk(replayedMsg, cfg.pmBot);
+      const isEstablished = Number(rec?.admin_msg_count || 0) > 0;
+      if (replayRisk.isBlockedKeyword || (replayRisk.isObviousSpamAd && !isEstablished)) {
+        if (uid && env?.TOPIC_MAP) {
+          await env.TOPIC_MAP.put(`banned:${uid}`, '1').catch(() => {});
+        }
+        await recordBlockedSpam(env, cfg, {
+          reason: replayRisk.isBlockedKeyword ? 'keyword' : 'ad_blast',
+          user: replayedMsg.from,
+          detail: replayRisk.matchedKeyword || replayRisk.adBlastSignal || '',
+          preview: replayedMsg.text || replayedMsg.caption || '',
+        }).catch(() => {});
+        return;
+      }
+      const smartHeld = await checkAndApplySmartHold(env, replayedMsg, cfg, {
+        risk: replayRisk,
+        rec,
+        isTrusted: false,
+      }).catch(() => null);
+      if (smartHeld?.held) continue;
       const held = await checkAndApplyProbation(env, requestOrigin, replayedMsg, cfg).catch(() => false);
       if (held) continue;
     }
@@ -1914,6 +2404,7 @@ async function handleOwnerDmReply(env, requestOrigin, msg, config, parsed) {
       incrementCount: true,
       preview: previewTextOfMessage(msg),
     }).catch(() => {});
+    await learnHamFromRepliedVisitor(env, targetUid, config);
   } catch (err) {
     await tgCall(env, 'sendMessage', {
       chat_id: msg.chat.id,
@@ -2038,6 +2529,7 @@ async function handleAdminSupergroupMessage(env, requestOrigin, msg, config) {
       incrementCount: true,
       preview: previewTextOfMessage(msg),
     }).catch(() => {});
+    await learnHamFromRepliedVisitor(env, targetUid, config);
   } catch (err) {
     await tgCall(env, 'sendMessage', {
       chat_id: msg.chat.id,
@@ -2811,13 +3303,26 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
 
     if (!isAdmin && !isBanned && verified !== 'trusted') {
       const risk = assessIncomingRisk(edited, config.pmBot);
-      if (risk.isBlockedKeyword || risk.hasLink || risk.reasons.includes('zero_width_obfuscation')) {
+      const editRec = await getStore(env).getVisitor(uid).catch(() => null);
+      const isEstablished = Number(editRec?.admin_msg_count || 0) > 0;
+      const shouldBanAdBlast = risk.isObviousSpamAd && !isEstablished;
+      if (
+        risk.isBlockedKeyword ||
+        shouldBanAdBlast ||
+        risk.hasUnallowedLink ||
+        risk.reasons.includes('zero_width_obfuscation') ||
+        risk.reasons.includes('emoji_split_obfuscation')
+      ) {
+        if (shouldBanAdBlast) {
+          await env.TOPIC_MAP.put(`banned:${uid}`, '1').catch(() => {});
+        }
         await recordBlockedSpam(env, config, {
-          reason: 'edit_guard',
+          reason: shouldBanAdBlast ? 'ad_blast' : 'edit_guard',
           user: edited.from,
-          detail: risk.matchedKeyword || (risk.hasLink ? 'link' : 'obfuscation'),
+          detail: risk.matchedKeyword || risk.adBlastSignal || (risk.hasUnallowedLink ? 'link' : 'obfuscation'),
           preview: edited.text || edited.caption || '',
         });
+        if (shouldBanAdBlast) return;
         const activeGroupId = await resolveSupergroupId(env);
         const detail = await getVisitorDetail(env, uid, activeGroupId);
         if (detail?.thread_id && activeGroupId) {
@@ -2887,6 +3392,62 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
     const isAdmin = await isUserAdmin(env, msg.from.id, tgCall);
     const inboxMode = await resolveInboxMode(env, supergroupId);
 
+    // Admin custom profile banner command (`/settop`, alias `/setbanner`, `/settop clear|off`, or photo with caption)
+    // Evaluated BEFORE DM-push reply relay & music capture so `/settop` is never forwarded to visitors.
+    const isBannerCmd = (p) => p?.cmd === 'settop' || p?.cmd === 'setbanner';
+    const setBannerCmd = isBannerCmd(parsed) ? parsed : isBannerCmd(captionParsed) ? captionParsed : null;
+    if (isAdmin && setBannerCmd) {
+      const arg = String(setBannerCmd.args || '').trim().toLowerCase();
+      if (arg === 'clear' || arg === 'off' || arg === 'reset') {
+        await env.TOPIC_MAP.delete(`await_banner:${uid}`);
+        await savePanelConfig(
+          env,
+          { ui: { banner: { mode: 'off', clearFile: true } } },
+          { allowServerBanner: true }
+        );
+        await tgCall(env, 'sendMessage', {
+          chat_id: msg.chat.id,
+          text: '🎀 已关闭并清除名片顶部图片签名栏，恢复经典票根样式！',
+          reply_markup: {
+            inline_keyboard: [[buildPanelButton(env, requestOrigin, '🎫 打开面板查看', { isGroup: false })]],
+          },
+        });
+        return;
+      }
+
+      const extracted = extractBannerFromMessage(msg);
+      if (extracted?.error) {
+        await tgCall(env, 'sendMessage', {
+          chat_id: msg.chat.id,
+          text: `⚠️ ${extracted.error}`,
+        });
+        return;
+      }
+      if (extracted?.fileId) {
+        await env.TOPIC_MAP.delete(`await_banner:${uid}`);
+        await applyCapturedBanner(env, requestOrigin, msg.chat.id, extracted);
+        return;
+      }
+
+      await env.TOPIC_MAP.delete(`await_badge:${uid}`);
+      await env.TOPIC_MAP.delete(`await_verify_quiz:${uid}`);
+      await env.TOPIC_MAP.delete(`await_wallpaper:${uid}`);
+      await env.TOPIC_MAP.put(`await_banner:${uid}`, '1', { expirationTtl: 300 });
+      await tgCall(env, 'sendMessage', {
+        chat_id: msg.chat.id,
+        text: [
+          `🎀 <b>设置名片顶部图片签名横幅（5 分钟内有效）</b>`,
+          ``,
+          `请直接发送一张 <b>横幅/三联拼图照片</b> 给我（推荐直接发普通照片，首屏加载最快、画质清晰）；`,
+          `也支持发送 <b>≤ 2 MB</b> 的 JPG / PNG / WebP / AVIF 原图文件。`,
+          ``,
+          `<i>💡 也可回复任意图片发 <code>/settop</code>，或发 <code>/settop clear</code> 关闭，<code>/cancel</code> 取消。</i>`,
+        ].join('\n'),
+        parse_mode: 'HTML',
+      });
+      return;
+    }
+
     // Admin custom wallpaper command (`/setbg`, `/setbg clear|off`, or photo with caption `/setbg`)
     // Evaluated BEFORE DM-push reply relay & music capture so `/setbg` is never forwarded to visitors.
     const setBgCmd = parsed?.cmd === 'setbg' ? parsed : captionParsed?.cmd === 'setbg' ? captionParsed : null;
@@ -2925,6 +3486,7 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
 
       await env.TOPIC_MAP.delete(`await_badge:${uid}`);
       await env.TOPIC_MAP.delete(`await_verify_quiz:${uid}`);
+      await env.TOPIC_MAP.delete(`await_banner:${uid}`);
       await env.TOPIC_MAP.put(`await_wallpaper:${uid}`, '1', { expirationTtl: 300 });
       await tgCall(env, 'sendMessage', {
         chat_id: msg.chat.id,
@@ -2944,6 +3506,7 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
     // Admin badge capture commands (/set or /setbadge, /resetbadge)
     if (isAdmin && (parsed?.cmd === 'set' || parsed?.cmd === 'setbadge')) {
       await env.TOPIC_MAP.delete(`await_wallpaper:${uid}`);
+      await env.TOPIC_MAP.delete(`await_banner:${uid}`);
       await env.TOPIC_MAP.delete(`await_verify_quiz:${uid}`);
       try {
         const captured = await extractStickersFromMessage(env, msg);
@@ -2972,6 +3535,7 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
           `3. 你收藏的 <b>TG 自定义表情（Custom Emoji）</b>`,
           ``,
           `<i>也可以直接一步发：<code>/set https://t.me/addstickers/贴纸包名</code></i>`,
+          `<i>💡 设名片顶部图片横幅请用 <code>/settop</code>，设背景壁纸请用 <code>/setbg</code>。</i>`,
         ].join('\n'),
         parse_mode: 'HTML',
       });
@@ -2997,6 +3561,7 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
       await env.TOPIC_MAP.delete(`await_badge:${uid}`);
       await env.TOPIC_MAP.delete(`await_verify_quiz:${uid}`);
       await env.TOPIC_MAP.delete(`await_wallpaper:${uid}`);
+      await env.TOPIC_MAP.delete(`await_banner:${uid}`);
       await tgCall(env, 'sendMessage', { chat_id: msg.chat.id, text: '已取消当前录入流程。' });
       return;
     }
@@ -3005,6 +3570,7 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
     if (isAdmin && (parsed?.cmd === 'add' || parsed?.cmd === 'addverify')) {
       await env.TOPIC_MAP.delete(`await_badge:${uid}`);
       await env.TOPIC_MAP.delete(`await_wallpaper:${uid}`);
+      await env.TOPIC_MAP.delete(`await_banner:${uid}`);
       // 1-step shortcut: replying to a sticker with `/add 问题 | 正确 | 错1 | 错2 | 错3`
       let targetSticker = msg.reply_to_message?.sticker
         ? normalizeStickerObject(msg.reply_to_message.sticker)
@@ -3137,6 +3703,31 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
           },
         });
         return;
+      }
+
+      const waitingBanner = await env.TOPIC_MAP.get(`await_banner:${uid}`);
+      if (waitingBanner === '1') {
+        // Never swallow an owner's DM-mode reply to a visitor's forwarded message during the 5-min /setbanner window
+        const repliedToVisitorDm =
+          msg.reply_to_message?.message_id &&
+          Boolean(await lookupDmMessageEntry(env, msg.reply_to_message.message_id).catch(() => null));
+        if (!repliedToVisitorDm) {
+          const extracted = extractBannerFromMessage(msg);
+          if (extracted?.error) {
+            await tgCall(env, 'sendMessage', {
+              chat_id: msg.chat.id,
+              text: `⚠️ ${extracted.error}`,
+            });
+            return;
+          }
+          if (extracted?.fileId) {
+            await env.TOPIC_MAP.delete(`await_banner:${uid}`);
+            await applyCapturedBanner(env, requestOrigin, msg.chat.id, extracted);
+            return;
+          }
+          // Non-image plain message: exit /setbanner wait so normal commands or replies are never blocked
+          await env.TOPIC_MAP.delete(`await_banner:${uid}`);
+        }
       }
 
       const waitingWallpaper = await env.TOPIC_MAP.get(`await_wallpaper:${uid}`);
@@ -3340,22 +3931,43 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
     const verified = await env.TOPIC_MAP.get(`verified:${uid}`);
     const isTrusted = verified === 'trusted';
 
-    // Layer 2 & 4: Evaluate de-obfuscated keyword blocklist BEFORE rate-limit KV writes so
-    // blocked-keyword floods can never exhaust Cloudflare's free daily KV write quota.
+    // Layer 2 & 4: Evaluate de-obfuscated keyword blocklist & built-in commercial ad-blast detector
+    // BEFORE rate-limit KV writes so spam floods can never exhaust Cloudflare's free daily KV write quota.
     const risk = !isAdmin && !isTrusted ? assessIncomingRisk(msg, config.pmBot) : null;
-    if (risk?.isBlockedKeyword) {
-      const kwMuted = await env.TOPIC_MAP.get(`kw_spam_cool:${uid}`);
-      if (!kwMuted) {
-        const cooldownMins = Math.max(1, Number(config.pmBot.cooldownMinutes || 10));
-        await env.TOPIC_MAP.put(`kw_spam_cool:${uid}`, '1', { expirationTtl: cooldownMins * 60 }).catch(() => {});
-        await recordBlockedSpam(env, config, {
-          reason: 'keyword',
-          user: msg.from,
-          detail: risk.matchedKeyword || '',
-          preview: msg.text || msg.caption || '',
-        });
+    if (risk?.isBlockedKeyword || risk?.isObviousSpamAd) {
+      const isAdBlast = !risk.isBlockedKeyword && risk.isObviousSpamAd;
+      let isEstablished = false;
+      if (isAdBlast) {
+        try {
+          const preRec = await getStore(env).getVisitor(uid);
+          isEstablished = Number(preRec?.admin_msg_count || 0) > 0;
+        } catch {
+          // Fail-safe on transient storage read error: never permanently auto-ban when visitor history can't be checked
+          isEstablished = true;
+        }
       }
-      return;
+      // Never auto-ban established visitors (`admin_msg_count > 0`) on heuristic ad_blast
+      if (!isAdBlast || !isEstablished) {
+        const shouldAutoBan =
+          isAdBlast || !verified || Boolean(await env.TOPIC_MAP.get(`probation:${uid}`).catch(() => null));
+        const kwMuted = shouldAutoBan ? false : Boolean(await env.TOPIC_MAP.get(`kw_spam_cool:${uid}`));
+        if (shouldAutoBan) {
+          await env.TOPIC_MAP.put(`banned:${uid}`, '1').catch(() => {});
+        }
+        if (!kwMuted) {
+          if (!shouldAutoBan) {
+            const cooldownMins = Math.max(1, Number(config.pmBot.cooldownMinutes || 10));
+            await env.TOPIC_MAP.put(`kw_spam_cool:${uid}`, '1', { expirationTtl: cooldownMins * 60 }).catch(() => {});
+          }
+          await recordBlockedSpam(env, config, {
+            reason: isAdBlast ? 'ad_blast' : 'keyword',
+            user: msg.from,
+            detail: risk.matchedKeyword || risk.adBlastSignal || '',
+            preview: msg.text || msg.caption || '',
+          });
+        }
+        return;
+      }
     }
 
     const allowed = await checkRateLimit(env, `rl:msg:${uid}`, 40, 60);
@@ -3413,6 +4025,8 @@ export async function handleTelegramUpdate(update, env, requestOrigin) {
     }
 
     if (!isAdmin && !isTrusted) {
+      const smartHeld = await checkAndApplySmartHold(env, msg, config, { risk, rec, isTrusted }).catch(() => null);
+      if (smartHeld?.held) return;
       const held = await checkAndApplyProbation(env, requestOrigin, msg, config);
       if (held) return;
     }
@@ -3530,6 +4144,35 @@ export async function resolveBotUsername(env, config = null) {
  * existing deployments to re-run `/setup`. Strictly refuses to call `setWebhook` when
  * `WEBHOOK_SECRET` is unset so secret_token verification is never accidentally dropped.
  */
+/**
+ * One-time background sync of the admin private slash-command menu when new commands (e.g. /settop)
+ * ship in an upgrade so existing deployments don't have to re-run `/setup`.
+ */
+export async function ensureAdminCommandsSynced(env, config = null) {
+  if (!env?.BOT_TOKEN || !env?.TOPIC_MAP) return { skipped: true, reason: 'missing_env' };
+  const rev = await env.TOPIC_MAP.get(BOT_COMMANDS_REV_KEY).catch(() => null);
+  if (rev === BOT_COMMANDS_REV) {
+    return { skipped: true, reason: 'already_synced' };
+  }
+  const cfg = config || (await loadPanelConfig(env));
+  const { adminPrivateCommands } = buildBotCommandSets(cfg);
+  const adminIdSet = parseAdminIds(env);
+  if (adminIdSet.size === 0) return { skipped: true, reason: 'no_admin_ids' };
+  let okCount = 0;
+  for (const adminId of adminIdSet) {
+    const r = await tgCall(env, 'setMyCommands', {
+      commands: adminPrivateCommands,
+      scope: { type: 'chat', chat_id: Number(adminId) },
+    }).catch(() => null);
+    if (r?.ok) okCount += 1;
+  }
+  if (okCount > 0) {
+    await env.TOPIC_MAP.put(BOT_COMMANDS_REV_KEY, BOT_COMMANDS_REV).catch(() => {});
+    return { ok: true, updated: true, count: okCount };
+  }
+  return { ok: false, updated: false };
+}
+
 export async function ensureWebhookReactionSubscription(env) {
   if (!env?.BOT_TOKEN || !env?.TOPIC_MAP) return { skipped: true, reason: 'missing_env' };
   const rev = await env.TOPIC_MAP.get(WEBHOOK_UPDATES_REV_KEY).catch(() => null);
@@ -3624,6 +4267,9 @@ export async function syncTelegramBotSurface(env, requestOrigin, config = null, 
       scope: { type: 'chat', chat_id: Number(adminId) },
     }).catch((e) => ({ adminId, error: e.message }));
     results.adminPrivateCommands.push({ adminId, ok: Boolean(r?.ok), error: r?.error });
+  }
+  if (env?.TOPIC_MAP && results.adminPrivateCommands.some((item) => item.ok)) {
+    await env.TOPIC_MAP.put(BOT_COMMANDS_REV_KEY, BOT_COMMANDS_REV).catch(() => {});
   }
 
   // 4. Sync bottom-left chat menu button (`个人面板` WebApp vs clean `default` command menu)
@@ -3822,10 +4468,21 @@ export async function sendAdminDirectVisitorReply(env, requestOrigin, targetUid,
     }
   };
   if (supergroupId) {
+    const bgTask = async () => {
+      await mirrorToTopic().catch(() => {});
+      if (env?.DB) await learnHamFromRepliedVisitor(env, uid).catch(() => {});
+    };
     if (typeof options.waitUntil === 'function') {
-      options.waitUntil(mirrorToTopic().catch(() => {}));
+      options.waitUntil(bgTask());
     } else {
-      await mirrorToTopic();
+      await bgTask();
+    }
+  } else if (env?.DB) {
+    const learnTask = learnHamFromRepliedVisitor(env, uid).catch(() => {});
+    if (typeof options.waitUntil === 'function') {
+      options.waitUntil(learnTask);
+    } else {
+      await learnTask;
     }
   }
 

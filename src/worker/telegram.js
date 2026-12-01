@@ -275,11 +275,41 @@ export async function handleSignedMediaProxy(env, fileId) {
 }
 
 export const MAX_WALLPAPER_BYTES = 8 * 1024 * 1024;
-const WALLPAPER_FILE_PATH_TTL_MS = 45 * 60 * 1000;
+export const MAX_BANNER_BYTES = 2 * 1024 * 1024;
+const MEDIA_FILE_PATH_TTL_MS = 45 * 60 * 1000;
+const MAX_MEDIA_FILE_PATH_CACHE = 32;
 const wallpaperFilePathCache = new Map();
 
 export function clearWallpaperFilePathCache() {
   wallpaperFilePathCache.clear();
+}
+
+function readCachedMediaFilePath(fileId) {
+  const entry = wallpaperFilePathCache.get(fileId);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    wallpaperFilePathCache.delete(fileId);
+    return null;
+  }
+  // Refresh LRU recency
+  wallpaperFilePathCache.delete(fileId);
+  wallpaperFilePathCache.set(fileId, entry);
+  return entry;
+}
+
+function writeCachedMediaFilePath(fileId, filePath) {
+  if (wallpaperFilePathCache.has(fileId)) {
+    wallpaperFilePathCache.delete(fileId);
+  } else if (wallpaperFilePathCache.size >= MAX_MEDIA_FILE_PATH_CACHE) {
+    const oldestKey = wallpaperFilePathCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      wallpaperFilePathCache.delete(oldestKey);
+    }
+  }
+  wallpaperFilePathCache.set(fileId, {
+    filePath,
+    expiresAt: Date.now() + MEDIA_FILE_PATH_TTL_MS,
+  });
 }
 
 export function resolveWallpaperMimeType(filePath = '') {
@@ -292,13 +322,18 @@ export function resolveWallpaperMimeType(filePath = '') {
 }
 
 /**
- * Streams the server-owned Telegram wallpaper (`/api/wallpaper?v=...`) without exposing file_id or BOT_TOKEN.
+ * Shared server-owned Telegram static image streamer (`/api/wallpaper`, `/api/banner`)
+ * without exposing `file_id` or `BOT_TOKEN`:
  * - Strictly checks `file_path` extension whitelist (jpg/png/webp/avif only; rejects gif/svg/html/other)
  * - Uses Cloudflare Cache API (`caches.default`) ONLY when `?v=` matches stored `updatedAt` so KV lag never locks a stale image
- * - Caches only Telegram `file_path` strings in isolate memory (45 min), never image bytes.
+ * - Caches only Telegram `file_path` strings in isolate LRU memory (45 min, max 32 entries), never image bytes.
  */
-export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) {
-  if (!env?.BOT_TOKEN || wallpaper?.mode !== 'telegram') {
+async function streamServerTelegramImage(env, request, asset, ctx = null, options = {}) {
+  const maxBytes = Number(options?.maxBytes) || MAX_WALLPAPER_BYTES;
+  const defaultId = String(options?.defaultId || 'wp_primary');
+  const isPrivateScope = Boolean(options?.isPrivateScope);
+
+  if (!env?.BOT_TOKEN || asset?.mode !== 'telegram') {
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   }
 
@@ -309,10 +344,10 @@ export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) 
     return new Response(null, { status: 400 });
   }
 
-  const files = Array.isArray(wallpaper.files) && wallpaper.files.length > 0
-    ? wallpaper.files
-    : wallpaper.fileId
-      ? [{ id: 'wp_primary', fileId: wallpaper.fileId, updatedAt: Number(wallpaper.updatedAt || 1) }]
+  const files = Array.isArray(asset.files) && asset.files.length > 0
+    ? asset.files
+    : asset.fileId
+      ? [{ id: defaultId, fileId: asset.fileId, updatedAt: Number(asset.updatedAt || 1) }]
       : [];
   const reqId = String(reqUrl.searchParams.get('id') || '').trim().toLowerCase();
   const target = reqId ? files.find((f) => f.id === reqId) : files[0];
@@ -321,7 +356,7 @@ export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) 
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   }
 
-  const expectedVer = String(Number(target?.updatedAt || wallpaper.updatedAt || 1));
+  const expectedVer = String(Number(target?.updatedAt || asset.updatedAt || 1));
   const reqVer = String(reqUrl.searchParams.get('v') || '').trim();
   const versionMatches = Boolean(reqVer && reqVer === expectedVer);
 
@@ -329,7 +364,7 @@ export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) 
   // - When probe-scoped wallpaper is private, require the exact `?v=<updatedAt>` version (404 on mismatch).
   // - When public, 302 redirect to the canonical `?id=...&v=<updatedAt>` URL with zero Telegram fetches.
   if (!versionMatches) {
-    if (wallpaper?.isPrivateScope) {
+    if (isPrivateScope) {
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
     const canonical = new URL(reqUrl.toString());
@@ -356,25 +391,17 @@ export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) 
   }
 
   try {
-    let cachedEntry = wallpaperFilePathCache.get(fileId);
-    if (cachedEntry && Date.now() > cachedEntry.expiresAt) {
-      wallpaperFilePathCache.delete(fileId);
-      cachedEntry = null;
-    }
+    const cachedEntry = readCachedMediaFilePath(fileId);
 
     let filePath = cachedEntry?.filePath || '';
     if (!filePath) {
       const fileInfo = await tgCall(env, 'getFile', { file_id: fileId });
       filePath = String(fileInfo?.result?.file_path || '');
       const fileSize = Number(fileInfo?.result?.file_size || 0);
-      if (!filePath || (fileSize > 0 && fileSize > MAX_WALLPAPER_BYTES)) {
+      if (!filePath || (fileSize > 0 && fileSize > maxBytes)) {
         return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
       }
-      if (wallpaperFilePathCache.size >= 8) wallpaperFilePathCache.clear();
-      wallpaperFilePathCache.set(fileId, {
-        filePath,
-        expiresAt: Date.now() + WALLPAPER_FILE_PATH_TTL_MS,
-      });
+      writeCachedMediaFilePath(fileId, filePath);
     }
 
     const contentType = resolveWallpaperMimeType(filePath);
@@ -392,10 +419,7 @@ export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) 
       if (!freshPath || !resolveWallpaperMimeType(freshPath)) {
         return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
       }
-      wallpaperFilePathCache.set(fileId, {
-        filePath: freshPath,
-        expiresAt: Date.now() + WALLPAPER_FILE_PATH_TTL_MS,
-      });
+      writeCachedMediaFilePath(fileId, freshPath);
       upstream = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${freshPath}`);
     }
     if (!upstream.ok || !upstream.body) {
@@ -403,7 +427,7 @@ export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) 
     }
 
     const declaredLen = Number(upstream.headers.get('Content-Length') || 0);
-    if (Number.isFinite(declaredLen) && declaredLen > MAX_WALLPAPER_BYTES) {
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
       return new Response(null, { status: 413, headers: { 'Cache-Control': 'no-store' } });
     }
 
@@ -427,6 +451,22 @@ export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) 
   } catch {
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   }
+}
+
+export async function handleWallpaperProxy(env, request, wallpaper, ctx = null) {
+  return streamServerTelegramImage(env, request, wallpaper, ctx, {
+    maxBytes: MAX_WALLPAPER_BYTES,
+    defaultId: 'wp_primary',
+    isPrivateScope: Boolean(wallpaper?.isPrivateScope),
+  });
+}
+
+export async function handleBannerProxy(env, request, banner, ctx = null) {
+  return streamServerTelegramImage(env, request, banner, ctx, {
+    maxBytes: MAX_BANNER_BYTES,
+    defaultId: 'bn_primary',
+    isPrivateScope: false,
+  });
 }
 
 const MAX_TG_AUDIO_STREAM_BYTES = 20 * 1024 * 1024;

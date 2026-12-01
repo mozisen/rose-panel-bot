@@ -150,6 +150,26 @@ function buildAuthHeaders(apiKey) {
   return headers;
 }
 
+function stripSensitiveHeaders(rawHeaders) {
+  if (!rawHeaders || typeof rawHeaders !== 'object') return {};
+  const cleaned = {};
+  const entries =
+    typeof rawHeaders.entries === 'function' ? Array.from(rawHeaders.entries()) : Object.entries(rawHeaders);
+  for (const [k, v] of entries) {
+    const lower = String(k || '').toLowerCase();
+    if (
+      lower === 'authorization' ||
+      lower === 'cookie' ||
+      lower === 'proxy-authorization' ||
+      lower === 'x-api-key'
+    ) {
+      continue;
+    }
+    cleaned[k] = v;
+  }
+  return cleaned;
+}
+
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 7000, maxBytes = 0) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -170,7 +190,9 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 7000, maxByte
         if (!location) {
           throw new Error(`HTTP ${res.status}`);
         }
-        const nextUrl = new URL(location, currentUrl).toString();
+        const prevOrigin = new URL(currentUrl).origin;
+        const nextParsed = new URL(location, currentUrl);
+        const nextUrl = nextParsed.toString();
         if (visited.has(nextUrl)) {
           const loopErr = new Error(
             '检测到重定向循环：若探针与面板在同一 Cloudflare 域名下，请为探针子域将 SSL/TLS 模式从 Flexible 改为 Full'
@@ -179,6 +201,12 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 7000, maxByte
           throw loopErr;
         }
         visited.add(nextUrl);
+        if (nextParsed.origin !== prevOrigin && currentOptions.headers) {
+          currentOptions = {
+            ...currentOptions,
+            headers: stripSensitiveHeaders(currentOptions.headers),
+          };
+        }
         currentUrl = nextUrl;
         if (res.status === 301 || res.status === 302 || res.status === 303) {
           const method = String(currentOptions.method || 'GET').toUpperCase();
@@ -1596,7 +1624,10 @@ export async function fetchProbeStatus(env, probeConfig, options = {}) {
     Number(cached.slotsFetchedAt) > 0 &&
     nowMs - Number(cached.slotsFetchedAt) < KOMARI_SLOTS_CACHE_TTL_MS;
 
-  const headers = buildAuthHeaders(probeConfig.apiKey);
+  const resolvedApiKey =
+    String(probeConfig.apiKey || '').trim() ||
+    (probeConfig._skipEnvKeyFallback ? '' : String(env?.PROBE_API_KEY || env?.KOMARI_API_KEY || '').trim());
+  const headers = buildAuthHeaders(resolvedApiKey);
   let nodes = null;
   let protocol = providerId;
   let latencyUnsupported = false;
@@ -1604,7 +1635,7 @@ export async function fetchProbeStatus(env, probeConfig, options = {}) {
   let slotsFetchedAt = 0;
 
   try {
-    const result = await provider.fetch(baseUrl, headers, probeConfig.apiKey, {
+    const result = await provider.fetch(baseUrl, headers, resolvedApiKey, {
       includeSlots,
       ...(reuseFreshSlots
         ? { reuseSlotsByNode: cached.slotsByNode, reuseSlotsFetchedAt: cached.slotsFetchedAt }

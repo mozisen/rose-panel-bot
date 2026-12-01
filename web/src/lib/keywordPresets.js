@@ -9,7 +9,13 @@ export const KEYWORD_PRESET_GROUPS = [
     id: 'crypto',
     label: '💰 币圈投资',
     labelEn: '💰 Crypto Scams',
-    keywords: ['USDT返利', '稳赚不赔', '带单', '合约喊单', '空投领取'],
+    keywords: ['USDT', 'USDT返利', '稳赚不赔', '带单', '合约喊单', '空投领取'],
+  },
+  {
+    id: 'tg_ads',
+    label: '📣 TG 群发广告',
+    labelEn: '📣 TG Ad Blasts',
+    keywords: ['购买广告', '退订广告', '拉新活动', '流量价格', '协议号', '代发广告'],
   },
   {
     id: 'gambling',

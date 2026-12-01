@@ -93,6 +93,10 @@ const PROBATION_REASON_LABELS = {
 const BLOCKED_REASON_META = {
   cas: { zh: 'CAS 黑名单', en: 'CAS Blacklist', tone: 'red' },
   keyword: { zh: '敏感词拦截', en: 'Blocked Keyword', tone: 'red' },
+  ad_blast: { zh: '群发广告直封', en: 'Ad Blast Ban', tone: 'red' },
+  first_link: { zh: '首条外链', en: '1st-Msg Link', tone: 'amber' },
+  promo_spam: { zh: '推销拦截', en: 'Promo Hold', tone: 'amber' },
+  ai_spam: { zh: 'AI 拦截', en: 'AI Hold', tone: 'rose' },
   honeypot: { zh: '蜜罐陷阱', en: 'Honeypot Trap', tone: 'amber' },
   curve_fail: { zh: '曲线验证锁定', en: 'Curve Lockout', tone: 'amber' },
   verify_fail: { zh: '验证失败锁定', en: 'Verify Lockout', tone: 'amber' },
@@ -172,7 +176,9 @@ export default function VisitorsTab({
   const [blockedLogsLoading, setBlockedLogsLoading] = useState(false);
   const [blockedLogsError, setBlockedLogsError] = useState('');
   const [blockedLogs, setBlockedLogs] = useState([]);
+  const [blockedModelStats, setBlockedModelStats] = useState(null);
   const [blockedActionUid, setBlockedActionUid] = useState('');
+  const [blockedActionId, setBlockedActionId] = useState('');
   const blockedLogsSeqRef = useRef(0);
   const [filter, setFilter] = useState(() => initialFilter || 'all');
   const [search, setSearch] = useState('');
@@ -355,6 +361,9 @@ export default function VisitorsTab({
       if (typeof res.uniqueUsers === 'number') setBlockedUniqueUsers(res.uniqueUsers);
       if (typeof res.uniqueUsersCapped === 'boolean') setBlockedUniqueUsersCapped(res.uniqueUsersCapped);
       setBlockedLogs(Array.isArray(res.logs) ? res.logs : []);
+      if (res.modelStats && typeof res.modelStats === 'object') {
+        setBlockedModelStats(res.modelStats);
+      }
       onStatsSync?.({
         blockedSpamCount: typeof res.total === 'number' ? res.total : undefined,
         blockedToday: typeof res.today === 'number' ? res.today : undefined,
@@ -442,6 +451,70 @@ export default function VisitorsTab({
       onToast(err?.message || L('操作失败', 'Action failed'));
     } finally {
       setBlockedActionUid('');
+    }
+  };
+
+  const handleBlockedHoldResolve = async (item, action, learn = true) => {
+    if (!item?.id || blockedActionId) return;
+    try {
+      setBlockedActionId(item.id);
+      const res = await apiRequest(`/api/admin/blocked-logs/${encodeURIComponent(item.id)}/resolve`, {
+        method: 'POST',
+        body: { action, learn },
+      });
+      haptic('success');
+      setBlockedLogs((prev) =>
+        prev.map((row) => {
+          if (row.id !== item.id) return row;
+          return {
+            ...row,
+            status: res.status ?? row.status,
+            learnedLabel: res.learnedLabel ?? row.learnedLabel,
+            banned: res.banned !== undefined ? Boolean(res.banned) : row.banned,
+            recoverable: res.status === 'held' && Number(row.pmMessageId) > 0,
+          };
+        })
+      );
+      if (res.modelStats) {
+        setBlockedModelStats(res.modelStats);
+      }
+      if (action === 'release' || action === 'release_trust') {
+        if (res.alreadyReleased) {
+          onToast(L('该条消息此前已放行，无需重复补发', 'Already released earlier'));
+        } else {
+          onToast(
+            action === 'release_trust'
+              ? L('已补发消息、设为永久信任并记入正常样本', 'Delivered, trusted & learned as normal')
+              : res.learned
+                ? L('已补发原消息并学习为正常样本', 'Message delivered & learned as normal')
+                : L('已放行并补发原消息', 'Message released & delivered')
+          );
+        }
+      } else if (action === 'ban') {
+        onToast(
+          res.learned
+            ? L('已拉黑该账号并学习为广告样本', 'Banned & learned as spam')
+            : L('已拉黑该账号', 'User banned')
+        );
+      } else if (action === 'undo') {
+        onToast(L('已撤销操作并回滚该条学习样本', 'Action undone & sample rolled back'));
+      }
+      loadList();
+    } catch (err) {
+      onToast(err?.message || L('操作失败', 'Action failed'));
+    } finally {
+      setBlockedActionId('');
+    }
+  };
+
+  const handleResumeAiBreaker = async () => {
+    try {
+      const res = await apiRequest('/api/admin/spam-model/resume', { method: 'POST', body: {} });
+      if (res?.stats) setBlockedModelStats(res.stats);
+      haptic('success');
+      onToast(L('已恢复本地 AI 自学习自动收件', 'Local AI auto-hold resumed'));
+    } catch (err) {
+      onToast(err?.message || L('恢复失败', 'Failed to resume'));
     }
   };
 
@@ -2853,10 +2926,36 @@ export default function VisitorsTab({
 
             <div className="blocked-logs-hint">
               {L(
-                '仅存放在你自己的 Cloudflare 数据库中，保留最近 20 条；人数按 UID 去重自本次升级后开始累计。',
-                'Stored solely in your own Cloudflare database (last 20 events). Unique users are deduplicated by UID since this upgrade.'
+                '静默拦截的首条外链与推销消息均留存在你自己的数据库中（D1 保留 30 天、最多显示 50 条），想看随时翻，误拦可一键补发。',
+                'Silently held first-message links and promo spam stay in your own database (30 days on D1, up to 50 recent items) with 1-tap message recovery.'
               )}
             </div>
+
+            {blockedModelStats?.d1Bound && (
+              <div className="blocked-ai-banner">
+                <span className="blocked-ai-text">
+                  {blockedModelStats.pausedByBreaker
+                    ? L(
+                        '⚠️ 本地 AI 因连续误拦已暂停自动收件（仅影子打分）',
+                        '⚠️ Local AI auto-hold paused after consecutive false positives'
+                      )
+                    : blockedModelStats.active
+                      ? L(
+                          `🧠 本地 AI 学习已生效 · 广告 ${blockedModelStats.spamCount} / 正常 ${blockedModelStats.hamCount}`,
+                          `🧠 Local AI Active · Spam ${blockedModelStats.spamCount} / Normal ${blockedModelStats.hamCount}`
+                        )
+                      : L(
+                          `🧠 本地 AI 学习中 · 广告 ${blockedModelStats.spamCount}/${blockedModelStats.minSpam} · 正常 ${blockedModelStats.hamCount}/${blockedModelStats.minHam}`,
+                          `🧠 Local AI Learning · Spam ${blockedModelStats.spamCount}/${blockedModelStats.minSpam} · Normal ${blockedModelStats.hamCount}/${blockedModelStats.minHam}`
+                        )}
+                </span>
+                {blockedModelStats.pausedByBreaker && (
+                  <button type="button" className="btn btn-soft btn-sm" onClick={handleResumeAiBreaker}>
+                    {L('恢复', 'Resume')}
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="blocked-log-scroll">
               {blockedLogsLoading && blockedLogs.length === 0 ? (
@@ -2876,8 +2975,8 @@ export default function VisitorsTab({
                   </div>
                   <div style={{ marginTop: 4, fontSize: 12, color: 'var(--text-muted)' }}>
                     {L(
-                      '后续每次触发黑名单、敏感词、蜜罐或验证锁定时，会自动记在这里。',
-                      'New CAS, keyword, honeypot, edit-guard, or verify lockout events will appear here.'
+                      '后续每次触发首条外链、推销拦截、AI 拦截、黑名单或敏感词时，都会静默记在这里。',
+                      'First-message links, promo holds, AI holds, CAS, keyword, or verify lockout events will appear quietly here.'
                     )}
                   </div>
                 </div>
@@ -2886,7 +2985,11 @@ export default function VisitorsTab({
                   {blockedLogs.map((item) => {
                     const meta = blockedReasonMeta(item.reason);
                     const label = isEn ? meta.en : meta.zh;
-                    const busy = blockedActionUid === item.uid;
+                    const busy = blockedActionUid === item.uid || blockedActionId === item.id;
+                    const isHoldRow = Boolean(item.isHold || item.status === 'held' || item.status === 'released');
+                    const isHeld = item.status === 'held';
+                    const isReleased = item.status === 'released';
+                    const bodyText = item.fullText || item.preview || '';
                     const displayName =
                       item.name || (item.username ? `@${item.username}` : item.uid ? `UID ${item.uid}` : L('未知用户', 'Unknown'));
                     return (
@@ -2927,17 +3030,88 @@ export default function VisitorsTab({
                             {label}
                           </span>
                           {item.detail && <span className="blocked-log-detail">{item.detail}</span>}
+                          {typeof item.aiScore === 'number' && item.reason !== 'ai_spam' && (
+                            <span className="pill" style={{ padding: '2px 7px', fontSize: 10.5 }}>
+                              AI {Math.round(item.aiScore * 100)}%
+                            </span>
+                          )}
+                          {isReleased && (
+                            <span className="pill green" style={{ padding: '2px 7px', fontSize: 10.5 }}>
+                              {L('已放行', 'Released')}
+                            </span>
+                          )}
                           {item.banned && (
                             <span className="pill red" style={{ padding: '2px 7px', fontSize: 10.5 }}>
                               {L('已拉黑', 'Banned')}
                             </span>
                           )}
+                          {item.learnedLabel === 'ham' && (
+                            <span className="pill" style={{ padding: '2px 7px', fontSize: 10 }}>
+                              {L('已学·正常', 'Learned: OK')}
+                            </span>
+                          )}
+                          {item.learnedLabel === 'spam' && (
+                            <span className="pill" style={{ padding: '2px 7px', fontSize: 10 }}>
+                              {L('已学·广告', 'Learned: Spam')}
+                            </span>
+                          )}
                         </div>
 
-                        {item.preview && <div className="blocked-log-preview">{item.preview}</div>}
+                        {bodyText && <div className="blocked-log-preview">{bodyText}</div>}
 
-                        {(item.uid || item.username) && (
+                        {(item.uid || item.username || isHoldRow) && (
                           <div className="blocked-log-actions">
+                            {isHoldRow && isHeld && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-soft btn-sm"
+                                  disabled={busy}
+                                  onClick={() => handleBlockedHoldResolve(item, 'release', true)}
+                                >
+                                  <CheckCircle2 size={12} /> {L('误拦·放行', 'Release')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-soft btn-sm"
+                                  disabled={busy}
+                                  title={L('放行补发并设为永久信任', 'Release & permanently trust')}
+                                  onClick={() => handleBlockedHoldResolve(item, 'release_trust', true)}
+                                >
+                                  <Star size={12} /> {L('放行并信任', 'Trust')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  disabled={busy}
+                                  onClick={() => handleBlockedHoldResolve(item, 'ban', true)}
+                                >
+                                  <Ban size={12} /> {L('广告·拉黑', 'Spam & Ban')}
+                                </button>
+                              </>
+                            )}
+                            {isHoldRow && !isHeld && (item.status === 'banned' || item.status === 'released') && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-soft btn-sm"
+                                  disabled={busy}
+                                  onClick={() => handleBlockedHoldResolve(item, 'undo', false)}
+                                >
+                                  <RotateCcw size={12} /> {L('撤销', 'Undo')}
+                                </button>
+                                {item.status === 'released' && !item.banned && item.uid && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    disabled={busy}
+                                    onClick={() => handleBlockedHoldResolve(item, 'ban', true)}
+                                  >
+                                    <Ban size={12} /> {L('改为拉黑', 'Ban')}
+                                  </button>
+                                )}
+                              </>
+                            )}
                             {item.username && (
                               <button
                                 type="button"
@@ -2960,7 +3134,7 @@ export default function VisitorsTab({
                                 {L('查看访客', 'View')}
                               </button>
                             )}
-                            {item.uid && (
+                            {!isHoldRow && item.uid && (
                               <button
                                 type="button"
                                 className={`btn btn-sm ${item.banned ? 'btn-soft' : 'btn-danger'}`}
