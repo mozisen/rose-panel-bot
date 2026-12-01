@@ -1,0 +1,72 @@
+name: Sync upstream
+
+on:
+  schedule:
+    # Beijing time 11:43 daily (UTC+8).
+    - cron: '43 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-upstream.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'mozisen/rose-panel-bot' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch and safely merge upstream
+        id: merge
+        shell: bash
+        run: |
+          git clone --single-branch --branch main https://github.com/mozisen/rose-panel-bot.git repo
+          cd repo
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/mango0114/rose-panel-bot.git main:refs/remotes/upstream/main
+          local_head=$(git rev-parse HEAD)
+          upstream_head=$(git rev-parse upstream/main)
+          echo "Fork: $local_head; upstream: $upstream_head"
+          if git merge-base --is-ancestor "$upstream_head" "$local_head"; then
+            echo 'Already up to date: main contains upstream/main.'
+            exit 0
+          fi
+          shared_base=$(git merge-base "$local_head" "$upstream_head")
+          if ! git diff --quiet "$shared_base" "$upstream_head" -- .github/workflows wrangler.toml; then
+            echo '::error::Upstream changed GitHub workflows or wrangler.toml; review in a PR before syncing.'
+            exit 1
+          fi
+          if ! git merge --no-edit "$upstream_head"; then
+            echo '::error::Upstream merge conflict; fork main was not changed.'
+            git diff --name-only --diff-filter=U
+            exit 1
+          fi
+          git merge-base --is-ancestor "$local_head" HEAD
+          git merge-base --is-ancestor "$upstream_head" HEAD
+          git diff --exit-code "$local_head" HEAD -- .github/workflows wrangler.toml
+          echo 'updated=true' >> "$GITHUB_OUTPUT"
+          echo "upstream=$upstream_head" >> "$GITHUB_OUTPUT"
+
+      - name: Push without force and verify ancestry
+        if: steps.merge.outputs.updated == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          cd repo
+          : "$GITHUB_TOKEN"
+          git -c credential.helper= \
+            -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "%s\n" "username=x-access-token" "password=$GITHUB_TOKEN"; fi; }; f' \
+            push origin HEAD:refs/heads/main
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD origin/main
+          git merge-base --is-ancestor "$UPSTREAM_SHA" origin/main
+          echo "Verified synced fork main: $(git rev-parse origin/main)"
