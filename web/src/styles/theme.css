@@ -2113,6 +2113,429 @@ span.latency-slot {
   gap: 6px;
 }
 
+/* Prominent spotlight card for Profile Top Image Banner in Settings */
+.banner-spotlight-card {
+  border: 1.5px solid color-mix(in srgb, var(--accent) 46%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 11%, var(--bg-elevated)) 0%,
+    color-mix(in srgb, var(--accent) 4%, var(--bg-elevated)) 62%,
+    var(--bg-elevated) 100%
+  );
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.banner-spotlight-head {
+  align-items: center;
+  gap: 10px;
+}
+
+.banner-spotlight-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.banner-spotlight-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: linear-gradient(
+    135deg,
+    var(--accent) 0%,
+    color-mix(in srgb, var(--accent) 76%, var(--accent-grad-from)) 100%
+  );
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 10px rgba(var(--accent-rgb), 0.3);
+}
+
+.banner-spotlight-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+
+.banner-spotlight-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.banner-spotlight-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--accent);
+  color: var(--on-accent);
+  letter-spacing: 0.01em;
+}
+
+.banner-spotlight-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.banner-spotlight-mini {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 54px;
+  margin-top: 10px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  cursor: pointer;
+}
+
+.banner-spotlight-mini-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.banner-spotlight-mini-hint {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(18, 14, 20, 0.56);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+/* Witty Douyin/Xiaohongshu-style Comment-Reply Signature Card */
+.comment-spotlight-card {
+  border: 1.5px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 7%, var(--bg-elevated)) 0%,
+    var(--bg-elevated) 70%
+  );
+}
+
+.comment-sig-card {
+  position: relative;
+  border-radius: 20px;
+  padding: 14px 16px;
+  background: var(--bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.comment-sig-card.is-preview {
+  margin-bottom: 0;
+  padding: 12px 14px;
+  border-radius: 16px;
+}
+
+.comment-sig-edit-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.48;
+  transition: opacity 0.16s ease, background 0.16s ease, color 0.16s ease;
+  z-index: 2;
+}
+
+.comment-sig-edit-btn:hover,
+.comment-sig-edit-btn:focus-visible {
+  opacity: 1;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.comment-sig-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.comment-sig-row.is-reply {
+  padding-left: 44px;
+  gap: 8px;
+}
+
+.comment-sig-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  background: var(--bg-subtle);
+}
+
+.comment-sig-avatar.is-sm {
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+}
+
+.comment-sig-avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.comment-sig-avatar-fallback.is-sm {
+  font-size: 10px;
+}
+
+.comment-sig-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.comment-sig-author-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-right: 26px;
+}
+
+.comment-sig-row.is-reply .comment-sig-author-row {
+  padding-right: 0;
+}
+
+.comment-sig-author {
+  font-size: 13px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--text) 56%, transparent);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comment-sig-author-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2.5px 6px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.comment-sig-body {
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.46;
+  color: var(--text);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.comment-sig-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.comment-sig-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text) 55%, transparent);
+  line-height: 1.3;
+}
+
+.comment-sig-reply-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--text) 68%, transparent);
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.comment-sig-reply-btn:hover {
+  color: var(--accent);
+}
+
+.comment-sig-like-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  margin-right: -4px;
+  border-radius: 999px;
+  color: color-mix(in srgb, var(--text) 56%, transparent);
+  font-family: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.16s ease, transform 0.16s ease;
+}
+
+.comment-sig-like-btn:hover {
+  color: var(--accent);
+}
+
+.comment-sig-like-btn.is-liked {
+  color: var(--accent);
+}
+
+@keyframes comment-heart-pop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.28);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.comment-sig-like-btn.is-popping svg {
+  animation: comment-heart-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .comment-sig-like-btn.is-popping svg {
+    animation: none;
+  }
+}
+
+.comment-sig-reply-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.comment-sig-reply-prompt {
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comment-sig-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.comment-sig-reply-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.comment-sig-reply-close:hover {
+  color: var(--text);
+}
+
+.comment-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.comment-preset-chip {
+  cursor: pointer;
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.comment-preset-chip:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent);
+}
+
+.comment-more-box {
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.comment-sheet-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+[data-wallpaper='on'] .comment-sig-card {
+  background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
 /* Clickable copyable UID button inside Blocked Logs modal */
 button.blocked-log-uid.copyable {
   border: none;

@@ -171,6 +171,12 @@ export default function QuotaSettingsCard({ quotaDraft, onChange, onToast }) {
           '在小站页优雅展示你的 Google 赠金、Fish Audio、DeepSeek、OpenRouter 或 New-API 网关余量。密钥独立存放在服务端 quota:keys（绝不混入公开配置，永不下发前端），也支持绑定 QUOTA_KEY_* 环境变量 Secret。',
           'Display Google credits, Fish Audio, DeepSeek, OpenRouter or New-API quota inside Sites tab. Keys are stored server-side only (never sent to visitors) and also support QUOTA_KEY_* Worker Secrets.'
         )}
+        <div style={{ marginTop: 4, color: 'var(--text-secondary)' }}>
+          {L(
+            '安全建议：高价值账号优先填写只读 / 限额子 Key，或改用 Cloudflare Worker Secret（QUOTA_KEY_*）注入。',
+            'Security tip: Prefer read-only or quota-capped sub-keys for high-value accounts, or inject via Cloudflare Worker Secrets (QUOTA_KEY_*).'
+          )}
+        </div>
       </div>
 
       {/* Placement Mode Selector */}

@@ -20,6 +20,60 @@ const TAG_EN = {
 
 export const RECENT_RELEASES = [
   {
+    version: '2.6.1',
+    url: 'https://github.com/mango0114/rose-panel-bot/releases/tag/v2.6.1',
+    items: [
+      {
+        tag: '新增',
+        tone: 'new',
+        text: '神评楼中楼签名卡片（默认关闭）：1:1 复刻评论区楼中楼反转签名，可与 /settop 顶部横幅共存；内置 6 套搞笑梗模板，开启后点名片右上角 ✎ 2 秒改上下两句，访客可点 ♡ +1 或点「回复」直达私聊',
+        textEn: 'Witty comment-reply signature card (off by default): coexists with /settop banner, includes 6 presets, 2-second ✎ quick edit right on the card, interactive local heart likes, and a "Reply" DM shortcut.',
+      },
+      {
+        tag: '改进',
+        tone: 'imp',
+        text: '名片双栏布局优化：开启黑胶留声机或像素宠物时，自动提至右栏「最近在听」正下方首屏可见，与歌单紧贴联动，「来信礼仪」顺延收纳至左栏下方',
+        textEn: 'Balanced dual-column card layout: moves the vinyl turntable / pixel pet right beneath Recently Listening above the fold and tucks Contact Etiquette cleanly below.',
+      },
+    ],
+  },
+  {
+    version: '2.6.0',
+    url: 'https://github.com/mango0114/rose-panel-bot/releases/tag/v2.6.0',
+    items: [
+      {
+        tag: '新增',
+        tone: 'new',
+        text: '名片顶部图片签名栏（/settop）：私聊发图或贴直链即可开启内嵌圆角横幅与全宽名片排版，设置页顶部置顶醒目入口支持点图微调人像焦点与点开灯箱看原图',
+        textEn: 'Profile top image banner (/settop): send a photo or paste a URL for an inset rounded banner, full-width card layout, spotlight focal-point picker, and tap-to-zoom lightbox.',
+      },
+      {
+        tag: '新增',
+        tone: 'new',
+        text: '陌生人首条外链静默拦截 + 30 天可恢复拦截箱：陌生人首条带外链或多族推销直接静默收进「拦截记录」（零通知群打扰），支持一键误拦放行补发、放行并信任、拉黑与撤销',
+        textEn: 'Silent 1st-message link & promo hold with 30-day recovery: stranger links and promo blasts are held silently in Blocked Logs (zero group noise) with 1-tap release, trust, ban & undo.',
+      },
+      {
+        tag: '新增',
+        tone: 'new',
+        text: '零成本 D1 本地在线 AI 自学习与深度去混淆：补齐繁简/花体/表情隔断/变形域名（evil[.]top、abc点top）还原；在 Workers + D1 本地随站长审核自动学习，永不擅自拉黑并带连续误拦自动熔断',
+        textEn: 'Zero-cost local D1 online AI learner & deep de-obfuscation: normalizes homoglyphs, emoji-split CJK, and defanged domains; learns from owner actions locally on D1 with a 3-FP auto circuit breaker.',
+      },
+      {
+        tag: '新增',
+        tone: 'new',
+        text: '管理员专属 API 额度看板（默认关闭）：支持手动记录、Fish Audio、DeepSeek、OpenRouter 与 New-API 网关余量展示，密钥服务端独立隔离且支持 QUOTA_KEY_* Worker Secrets',
+        textEn: 'Owner-only API Quota Board (off by default): track manual credits, Fish Audio, DeepSeek, OpenRouter, and New-API balances with isolated server-side keys & QUOTA_KEY_* Worker Secrets.',
+      },
+      {
+        tag: '改进',
+        tone: 'imp',
+        text: '观察期默认安静入队不再推送广告预览；加固探针与额度 SSRF 防护，并同步管理员 /set、/settop、/setbg 指令分组菜单',
+        textEn: 'Quiet probation review by default (no group spam previews), hardened probe/quota SSRF checks, and auto-synced /set, /settop, and /setbg admin slash commands.',
+      },
+    ],
+  },
+  {
     version: '2.5.0',
     url: 'https://github.com/mango0114/rose-panel-bot/releases/tag/v2.5.0',
     items: [

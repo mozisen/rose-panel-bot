@@ -63,6 +63,7 @@ import { getLeaderboard, getMemberTicket, performCheckin, resolveLevel } from '.
 import {
   CHAT_RETENTION_DAYS_OPTIONS,
   DEFAULT_BANNER,
+  DEFAULT_COMMENT,
   DEFAULT_CONFIG,
   DEFAULT_DOCK_STYLE,
   DEFAULT_LANGUAGE,
@@ -80,6 +81,7 @@ import {
   loadWallpaperConfigFast,
   normalizeBanner,
   normalizeChatRetentionDays,
+  normalizeComment,
   normalizeDockStyle,
   normalizeLanguage,
   normalizeMusic,
@@ -9244,6 +9246,7 @@ describe('Theme presets & frosted glass dock style', () => {
       petGreeting: '',
       wallpaper: DEFAULT_WALLPAPER,
       banner: DEFAULT_BANNER,
+      comment: DEFAULT_COMMENT,
     });
 
     // Legacy KV config without ui.themePreset / ui.dockStyle / ui.language falls back cleanly to rose + solid + auto
@@ -9276,6 +9279,9 @@ describe('Theme presets & frosted glass dock style', () => {
         fx: 50,
         fy: 30,
         aspectRatio: 2.8,
+      },
+      comment: {
+        enabled: false,
       },
     });
 
@@ -13397,5 +13403,102 @@ describe('Custom Wallpaper (/setbg, server-owned fileId, /api/wallpaper proxy & 
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+describe('Witty comment-reply signature (ui.comment & POST /api/admin/comment)', () => {
+  it('normalizes comment fields, strips zero-width chars, clamps likes, and hides disabled comments from public config', () => {
+    const clean = normalizeComment(undefined, {
+      enabled: true,
+      name: '  AAAAA\u200B建材批发韩总  ',
+      replyName: '韩总本总',
+      meta: '3小时前 日本',
+      top: { text: '你在学术界对我毫无威胁\uFEFF👨‍💻', likes: 99999999 },
+      reply: { text: '但在教育界能让我身败名裂', likes: -12 },
+      showAuthorTag: true,
+    });
+    expect(clean.enabled).toBe(true);
+    expect(clean.name).toBe('AAAAA建材批发韩总');
+    expect(clean.replyName).toBe('韩总本总');
+    expect(clean.top.text).toBe('你在学术界对我毫无威胁👨‍💻');
+    expect(clean.top.likes).toBe(9999999);
+    expect(clean.reply.likes).toBe(0);
+    expect(clean.showAuthorTag).toBe(true);
+
+    const disabledPublic = sanitizePublicConfig(
+      { ...DEFAULT_CONFIG, ui: { ...DEFAULT_CONFIG.ui, comment: { ...clean, enabled: false } } },
+      {}
+    );
+    expect(disabledPublic.ui.comment).toEqual({ enabled: false });
+
+    const enabledPublic = sanitizePublicConfig(
+      { ...DEFAULT_CONFIG, ui: { ...DEFAULT_CONFIG.ui, comment: clean } },
+      {}
+    );
+    expect(enabledPublic.ui.comment.enabled).toBe(true);
+    expect(enabledPublic.ui.comment.top.text).toBe('你在学术界对我毫无威胁👨‍💻');
+
+    const adminCopy = sanitizeAdminConfig(
+      { ...DEFAULT_CONFIG, ui: { ...DEFAULT_CONFIG.ui, comment: { ...clean, enabled: false } } },
+      {}
+    );
+    expect(adminCopy.ui.comment.enabled).toBe(false);
+    expect(adminCopy.ui.comment.top.text).toBe('你在学术界对我毫无威胁👨‍💻');
+  });
+
+  it('enforces admin auth on POST /api/admin/comment and updates lines without clobbering existing banner', async () => {
+    const kv = createMemoryKV();
+    const env = {
+      TOPIC_MAP: kv,
+      BOT_TOKEN: '123456:TEST_TOKEN',
+      ADMIN_IDS: '9001',
+    };
+    await savePanelConfig(
+      env,
+      { ui: { banner: { mode: 'url', url: 'https://img.example/banner.webp', fx: 50, fy: 25 } } },
+      { allowServerBanner: true }
+    );
+
+    const nowSec = String(Math.floor(Date.now() / 1000));
+    const visitorInit = await signInitData(
+      { user: JSON.stringify({ id: 777, first_name: 'Guest' }), auth_date: nowSec },
+      env.BOT_TOKEN
+    );
+    const denied = await worker.fetch(
+      new Request('https://panel.test/api/admin/comment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': visitorInit },
+        body: JSON.stringify({ enabled: true, top: { text: 'hijack' } }),
+      }),
+      env
+    );
+    expect(denied.status).toBe(403);
+
+    const adminInit = await signInitData(
+      { user: JSON.stringify({ id: 9001, first_name: 'Rose' }), auth_date: nowSec },
+      env.BOT_TOKEN
+    );
+    const res = await worker.fetch(
+      new Request('https://panel.test/api/admin/comment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': adminInit },
+        body: JSON.stringify({
+          enabled: true,
+          name: 'Rose',
+          meta: '刚刚 日本',
+          top: { text: '平时比较高冷', likes: 520 },
+          reply: { text: '其实手机一直握在手里', likes: 1314 },
+        }),
+      }),
+      env
+    );
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.config.ui.comment.enabled).toBe(true);
+    expect(data.config.ui.comment.top.text).toBe('平时比较高冷');
+    expect(data.config.ui.comment.reply.text).toBe('其实手机一直握在手里');
+    expect(data.config.ui.banner.enabled).toBe(true);
+    expect(data.config.ui.banner.src).toBe('https://img.example/banner.webp');
   });
 });

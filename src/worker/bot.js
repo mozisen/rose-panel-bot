@@ -765,7 +765,7 @@ async function applyCapturedBanner(env, requestOrigin, chatId, captured) {
     ].join('\n'),
     parse_mode: 'HTML',
     reply_markup: {
-      inline_keyboard: [[buildPanelButton(env, requestOrigin, '⚙️ 打开设置调整焦点', { isGroup: false, query: 'settings=profile' })]],
+      inline_keyboard: [[buildPanelButton(env, requestOrigin, '⚙️ 打开设置调整焦点', { isGroup: false, query: 'settings=banner' })]],
     },
   });
 }

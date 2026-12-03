@@ -602,6 +602,83 @@ export function normalizeBanner(base, override, options = {}) {
   };
 }
 
+export const DEFAULT_COMMENT = {
+  enabled: false,
+  name: '', // empty => falls back to profile displayName
+  replyName: '', // empty => same as top comment name (self-reply comedy)
+  meta: '3小时前 日本',
+  replyMeta: '', // empty => same as top comment meta
+  showAuthorTag: false,
+  top: { text: '你在学术界对我毫无威胁', likes: 530 },
+  reply: { text: '但在教育界能让我身败名裂', likes: 596 },
+};
+
+const COMMENT_ZERO_WIDTH_RE = /[\u0000-\u001F\u007F\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
+function cleanCommentText(raw, maxLen) {
+  return String(raw ?? '')
+    .replace(COMMENT_ZERO_WIDTH_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function clampCommentLikes(raw, fallback = 0) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.trunc(n), 0), 9999999);
+}
+
+export function normalizeComment(base, override) {
+  const srcBase = base && typeof base === 'object' ? base : DEFAULT_COMMENT;
+  const baseTop = srcBase.top && typeof srcBase.top === 'object' ? srcBase.top : DEFAULT_COMMENT.top;
+  const baseReply = srcBase.reply && typeof srcBase.reply === 'object' ? srcBase.reply : DEFAULT_COMMENT.reply;
+
+  const baseNorm = {
+    enabled: Boolean(srcBase.enabled),
+    name: cleanCommentText(srcBase.name ?? DEFAULT_COMMENT.name, 32),
+    replyName: cleanCommentText(srcBase.replyName ?? DEFAULT_COMMENT.replyName, 32),
+    meta: cleanCommentText(srcBase.meta !== undefined ? srcBase.meta : DEFAULT_COMMENT.meta, 28),
+    replyMeta: cleanCommentText(srcBase.replyMeta ?? DEFAULT_COMMENT.replyMeta, 28),
+    showAuthorTag: Boolean(srcBase.showAuthorTag),
+    top: {
+      text: cleanCommentText(baseTop.text !== undefined ? baseTop.text : DEFAULT_COMMENT.top.text, 120),
+      likes: clampCommentLikes(baseTop.likes, DEFAULT_COMMENT.top.likes),
+    },
+    reply: {
+      text: cleanCommentText(baseReply.text !== undefined ? baseReply.text : DEFAULT_COMMENT.reply.text, 120),
+      likes: clampCommentLikes(baseReply.likes, DEFAULT_COMMENT.reply.likes),
+    },
+  };
+
+  if (!override || typeof override !== 'object' || Array.isArray(override)) {
+    return baseNorm;
+  }
+
+  const ovTop = override.top && typeof override.top === 'object' ? override.top : {};
+  const ovReply = override.reply && typeof override.reply === 'object' ? override.reply : {};
+
+  return {
+    enabled: override.enabled !== undefined ? Boolean(override.enabled) : baseNorm.enabled,
+    name: override.name !== undefined ? cleanCommentText(override.name, 32) : baseNorm.name,
+    replyName: override.replyName !== undefined ? cleanCommentText(override.replyName, 32) : baseNorm.replyName,
+    meta: override.meta !== undefined ? cleanCommentText(override.meta, 28) : baseNorm.meta,
+    replyMeta: override.replyMeta !== undefined ? cleanCommentText(override.replyMeta, 28) : baseNorm.replyMeta,
+    showAuthorTag:
+      override.showAuthorTag !== undefined ? Boolean(override.showAuthorTag) : baseNorm.showAuthorTag,
+    top: {
+      text: ovTop.text !== undefined ? cleanCommentText(ovTop.text, 120) : baseNorm.top.text,
+      likes: ovTop.likes !== undefined ? clampCommentLikes(ovTop.likes, baseNorm.top.likes) : baseNorm.top.likes,
+    },
+    reply: {
+      text: ovReply.text !== undefined ? cleanCommentText(ovReply.text, 120) : baseNorm.reply.text,
+      likes:
+        ovReply.likes !== undefined ? clampCommentLikes(ovReply.likes, baseNorm.reply.likes) : baseNorm.reply.likes,
+    },
+  };
+}
+
 export const DEFAULT_NAV_ORDER = ['profile', 'sites', 'probe', 'visitors', 'leaderboard'];
 
 export function normalizeNavOrder(raw) {
@@ -747,6 +824,7 @@ export const DEFAULT_CONFIG = {
     petGreeting: '',
     wallpaper: structuredClone(DEFAULT_WALLPAPER),
     banner: structuredClone(DEFAULT_BANNER),
+    comment: structuredClone(DEFAULT_COMMENT),
   },
 };
 
@@ -1079,6 +1157,7 @@ export function mergeConfig(base, override) {
       petGreeting: normalizePetGreeting(cloned.ui?.petGreeting),
       wallpaper: normalizeWallpaper(cloned.ui?.wallpaper),
       banner: normalizeBanner(cloned.ui?.banner),
+      comment: normalizeComment(cloned.ui?.comment),
     };
     cloned.siteOrigin = String(cloned.siteOrigin || '').trim();
     return cloned;
@@ -1186,6 +1265,7 @@ export function mergeConfig(base, override) {
       petGreeting: normalizePetGreeting(override.ui?.petGreeting ?? base.ui?.petGreeting),
       wallpaper: normalizeWallpaper(base.ui?.wallpaper, override.ui?.wallpaper, { allowServerFile: true }),
       banner: normalizeBanner(base.ui?.banner, override.ui?.banner, { allowServerFile: true }),
+      comment: normalizeComment(base.ui?.comment, override.ui?.comment),
     },
     botUsername: String(override.botUsername ?? base.botUsername ?? '')
       .trim()
@@ -1460,6 +1540,7 @@ export async function savePanelConfig(env, nextConfig, options = {}) {
       banner: normalizeBanner(current.ui?.banner, nextConfig?.ui?.banner, {
         allowServerFile: Boolean(options?.allowServerBanner),
       }),
+      comment: normalizeComment(current.ui?.comment, nextConfig?.ui?.comment),
     };
 
     if (env?.DB && tracksModified) {
@@ -1742,6 +1823,14 @@ export function sanitizePublicConfig(config, env, isAdmin = false, requestOrigin
           ...(width > 0 && height > 0 ? { width, height } : {}),
         };
       })(),
+      comment: (() => {
+        const cm = normalizeComment(config.ui?.comment);
+        const hasBody = Boolean(cm.top.text || cm.reply.text);
+        if (!cm.enabled || !hasBody) {
+          return { enabled: false };
+        }
+        return cm;
+      })(),
     },
     music: publicMusic,
     shareUrl: resolveShareUrl(config, env, requestOrigin),
@@ -1820,6 +1909,7 @@ export function sanitizeAdminConfig(config, env = {}, inboxStatus = {}) {
       fy: bn.fy,
       ratio: bn.ratio,
     },
+    comment: normalizeComment(cloned.ui?.comment),
   };
   const normalizedMusic = normalizeMusic(DEFAULT_MUSIC, cloned.music);
   const maxTrackAddedAt = normalizedMusic.tracks.reduce(

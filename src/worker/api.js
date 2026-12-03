@@ -1075,6 +1075,52 @@ export async function handleApiRequest(request, env, url, ctx = null) {
       });
     }
 
+    // POST /api/admin/comment — 1-tap witty comment-reply signature quick update from profile card
+    if (path === '/api/admin/comment' && method === 'POST') {
+      const body = await readJsonBody(request);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ ok: false, error: '无效的评论签名参数' }, 400);
+      }
+      const commentPatch = {};
+      if (typeof body.enabled === 'boolean') commentPatch.enabled = body.enabled;
+      if (typeof body.name === 'string') commentPatch.name = body.name;
+      if (typeof body.replyName === 'string') commentPatch.replyName = body.replyName;
+      if (typeof body.meta === 'string') commentPatch.meta = body.meta;
+      if (typeof body.replyMeta === 'string') commentPatch.replyMeta = body.replyMeta;
+      if (typeof body.showAuthorTag === 'boolean') commentPatch.showAuthorTag = body.showAuthorTag;
+      if (body.top && typeof body.top === 'object' && !Array.isArray(body.top)) {
+        commentPatch.top = {
+          ...(typeof body.top.text === 'string' ? { text: body.top.text } : {}),
+          ...(body.top.likes !== undefined ? { likes: body.top.likes } : {}),
+        };
+      }
+      if (body.reply && typeof body.reply === 'object' && !Array.isArray(body.reply)) {
+        commentPatch.reply = {
+          ...(typeof body.reply.text === 'string' ? { text: body.reply.text } : {}),
+          ...(body.reply.likes !== undefined ? { likes: body.reply.likes } : {}),
+        };
+      }
+
+      if (Object.keys(commentPatch).length > 0) {
+        await savePanelConfig(env, { ui: { comment: commentPatch } });
+      }
+      const [latestCfg, inboxStatus] = await Promise.all([
+        loadPanelConfig(env),
+        loadAdminInboxStatus(env),
+      ]);
+      const visitStats = latestCfg.profile?.showVisitCounter
+        ? await getVisitStats(env, latestCfg, new Date(), { includeLastMonth: false })
+        : null;
+      return json({
+        ok: true,
+        config: await attachSignedMusicStreamUrls(
+          sanitizePublicConfig(latestCfg, env, true, url.origin, visitStats),
+          env
+        ),
+        adminConfig: await buildAdminConfigResponse(latestCfg, env, inboxStatus),
+      });
+    }
+
     // PUT /api/admin/config
     if (path === '/api/admin/config' && method === 'PUT') {
       const body = await readJsonBody(request);

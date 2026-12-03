@@ -405,6 +405,7 @@ export default function App() {
   );
   const activeWallpaper = appearancePreview?.wallpaper ?? bootstrap?.config?.ui?.wallpaper ?? null;
   const activeBanner = appearancePreview?.banner ?? bootstrap?.config?.ui?.banner ?? null;
+  const activeComment = appearancePreview?.comment ?? bootstrap?.config?.ui?.comment ?? null;
   const [wallpaperSeed, setWallpaperSeed] = useState(
     () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
   );
@@ -1041,6 +1042,7 @@ export default function App() {
             checkinLoading={checkinLoading}
             daylightPos={daylightPos}
             bannerConfig={activeBanner}
+            commentConfig={activeComment}
             petConfig={petConfig}
             petMigration={petMigration}
             player={player}
@@ -1164,6 +1166,7 @@ export default function App() {
           initialSection={settingsSection}
           adminConfig={bootstrap.adminConfig}
           botInfo={bootstrap.config?.bot}
+          ownerAvatarUrl={bootstrap.config?.profile?.avatarUrl || bootstrap.config?.bot?.avatarUrl || ''}
           shareUrl={bootstrap.config?.shareUrl}
           appVersion={bootstrap.appVersion}
           onPreviewAppearance={(next) =>

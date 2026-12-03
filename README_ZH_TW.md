@@ -5,7 +5,7 @@
 **免建群即可收發私訊、在面板裡直接聊天傳圖的防廣告 Telegram 機器人。**  
 支援手機 / 摺疊螢幕 / iPad / 桌面全端雙欄 · 0.2 秒啟動個人面板 · Cloudflare Workers 免費部署。
 
-✨ **[v2.5.0](CHANGELOG.md) 自訂隨機桌布 · Komari 帳單與 12 格延遲波動條 · 已攔截明細 · 免 TG 會員簡介文案指南**
+✨ **[v2.6.1](CHANGELOG.md) `/settop` 頂部圖片橫幅 · 神評樓中樓互動簽名 · 首則外鏈靜默攔截與本地 D1 AI 自學習 · 站長 API 額度看板**
 
 [![最新版本](https://img.shields.io/github/v/release/mango0114/rose-panel-bot?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&logo=github&logoColor=white&labelColor=2E3136&color=A32952)](https://github.com/mango0114/rose-panel-bot/releases/latest)
 [![Stars](https://img.shields.io/github/stars/mango0114/rose-panel-bot?label=Stars&logo=github&logoColor=white&labelColor=2E3136&color=E56B92)](https://github.com/mango0114/rose-panel-bot/stargazers)
@@ -34,19 +34,25 @@
 
 | 能力 | 一句話看懂 |
 | :--- | :--- |
-| **🛡️ 五層防廣告 + 5 種驗證** | CAS 黑名單、文字去混淆、曲線缺口拖曳 / 貼圖題 / Emoji / 常識 / Turnstile、觀察期審核、防編輯偷改與已攔截明細 |
+| **🛡️ 五層護盾 + 本地 D1 自學習** | CAS 黑名單、深度去混淆、5 種驗證（含自託管曲線拖曳 / 貼圖題）、**陌生人首則外鏈靜默攔截、30 天可恢復攔截箱與零外部大模型本地 D1 自學習**（永不擅自封鎖，連續誤攔 3 次自動熔斷） |
+| **🪪 頂部圖片橫幅 & 神評樓中樓** | `/settop` 設全寬內嵌圓角橫幅（支援三聯圖與人像焦點微調）；可選抖音/小紅書風 **神評樓中樓互動簽名**（點 `✎` 2 秒改上下兩句、訪客可點 `♡ +1`、點回覆直達私訊） |
 | **💬 免建群私訊 & 面板直聊** | 填好 `ADMIN_IDS` 就能 Bot 私訊直推回覆，高頻用戶可 `/bind` 切話題群；面板內直接聊天傳圖收回，接 D1 提速 400%+ |
-| **🎵 零指令隨身歌單 & 留聲機** | 轉發任意 TG 音訊給機器人自動成歌單；≤20MB 站內迷你黑膠跨頁播，超 20MB 無損自動切私訊原音質 |
-| **📡 多協定探針 & 告警** | 支援 Komari（含帳單、12 格延遲波動條與丟包）、哪吒 v1/v0、NodeGet 與通用 JSON，可選斷線與高負載告警 |
-| **🌐 公開 / 私密雙層小站** | 名片附帶個人導覽頁，私密書籤伺服器端嚴格隔離僅站長可見；附二維碼海報、`src_` 來源追蹤與月訪客數 |
-| **🎨 全端雙欄 · 桌布 & 5 套主題** | 適配手機 / 摺疊螢幕 / iPad / 桌面寬螢幕；內建中英雙語、`/setbg` 自訂隨機桌布、頂欄晝夜調光與可選像素小寵物 |
+| **🎵 隨身歌單 & 首屏黑膠留聲機** | 轉發任意 TG 音訊給機器人自動成歌單；≤20MB 在右欄首屏迷你黑膠跨頁播，超 20MB 無損自動切私訊原音質 |
+| **📡 多協定探針 & 站長 API 額度** | 支援 Komari（含帳單、12 格延遲波動條與丟包）、哪吒 v1/v0、NodeGet 與通用 JSON；內建預設關閉、僅站長可見的 **API 額度看板**（Fish Audio / DeepSeek / OpenRouter / New-API / 手動記帳） |
+| **🌐 雙層小站 · 桌布 & 5 套主題** | 公開 / 私密雙層導覽書籤；適配手機 / 摺疊螢幕 / iPad / 桌面寬螢幕，內建中英雙語、`/setbg` 隨機桌布、頂欄晝夜滑塊與可選像素小寵物 |
 | **🌸 群簽到積分與徽章（可選）** | 預設關閉零負擔；開啟後支援群內 `/checkin` 連續簽到、7 階等級、8 枚向量琺瑯徽章與排行榜 |
 
 ---
 
 ## <img src="docs/assets/stickers/mail.webp" width="24" height="24" align="absmiddle" /> 核心功能動態展示
 
-### 1 · 面板內直接聊天與手機相簿選圖傳圖
+### 1 · v2.6.1 全景示範：頂部圖片橫幅 · 神評樓中樓 · API 額度看板 & 30 天攔截箱
+
+<div align="center">
+  <img src="docs/assets/demo-v26-highlights.webp" alt="v2.6.1 超清動態示範：/settop 頂部三聯橫幅、神評樓中樓點讚與快捷改詞、站長 API 額度看板與 30 天可恢復攔截箱" width="96%" />
+</div>
+
+### 2 · 面板內直接聊天與手機相簿選圖傳圖
 
 <div align="center">
   <img src="docs/assets/demo-chat.webp" alt="面板內直接聊天、相簿選圖傳送與管理群主題同步" width="94%" />
@@ -54,7 +60,7 @@
 
 - 點開任意訪客資料卡的 **「💬 聊過」** 即可查看雙向對話氣泡，**直接在小程序內打字、從手機相簿選圖（JPG / PNG / WebP / GIF，單張 ≤ 10 MB）傳送、渲染靜/動態/影片貼圖並一鍵雙向收回**；接入 Cloudflare D1 後同步提速 400%+，支援無限歷史翻頁與站內全文搜尋。
 
-### 2 · 陌生人首次 `/start` 表情包雙題驗證（答錯換新題）
+### 3 · 陌生人首次 `/start` 表情包雙題驗證（答錯換新題）
 
 <div align="center">
   <img src="docs/assets/demo-verify.webp" alt="陌生人首次 /start 進門表情包看圖驗證、答錯換新題與自動回覆" width="94%" />
@@ -62,19 +68,19 @@
 
 - 陌生人點「開始」傳 `/start` 立即出題：私訊傳 `/add` 三秒（或在面板拉貼圖包）即可用**靜態 / 動態貼圖**出專屬看圖題；答錯立刻洗牌並受步驟原子鎖保護，通過後 1–3650 天免驗證直通私訊。
 
-### 3 · 0.2 秒啟動個人面板 & 像素無級晝夜滑塊
+### 4 · 0.2 秒啟動個人面板 & 像素無級晝夜滑塊
 
 <div align="center">
   <img src="docs/assets/demo-panel.webp" alt="玫瑰瓷個人面板、站內黑膠留聲機、像素無級晝夜調光與多協定探針" width="94%" />
 </div>
 
-### 4 · 零指令隨身歌單：轉發音訊 → 自動成單 & 原音質直發
+### 5 · 零指令隨身歌單：轉發音訊 → 自動成單 & 原音質直發
 
 <div align="center">
   <img src="docs/assets/demo-music.webp" alt="轉發音訊自動成歌單、站內試聽與原音質直發示範" width="94%" />
 </div>
 
-### 5 · 全端自適應（iOS / Android 窄螢幕 · 摺疊螢幕 · iPad · 桌面）& 中英雙語
+### 6 · 全端自適應（iOS / Android 窄螢幕 · 摺疊螢幕 · iPad · 桌面）& 中英雙語
 
 自動適配 iOS / Android（含 360px 窄螢幕）與大螢幕摺疊機（iPhone Duo、iPad、桌面寬螢幕）：大螢幕下告別 520px 置中留白，名片、訪客 Split View 直聊、小站、探針與設定側邊欄自動雙欄展開；面板原生支援簡體中文 / English 雙語（自動跟隨系統 + 頂欄 `EN / 中` 隨時切換），窄螢幕英文零溢位。
 
@@ -83,10 +89,16 @@
 </div>
 
 <details>
-<summary><b>📱 展開查看更多實機截圖畫廊（大螢幕防廣告 / 探針 / 主題設定 / 二維碼海報 / 四大選單）</b></summary>
+<summary><b>📱 展開查看更多高清實機畫廊（v2.6.1 名片與神評 / API 額度與本地 AI 攔截箱 / 探針 / 主題設定 / 四大選單）</b></summary>
 
 <br />
 <div align="center">
+  <p><b>🖼️ v2.6.1 新版名片：<code>/settop</code> 頂部三聯橫幅 · 神評樓中樓互動簽名 & 首屏黑膠留聲機</b></p>
+  <img src="docs/assets/duo/duo-v26-card-comment.webp" alt="v2.6.1 名片頂部圖片橫幅、神評樓中樓互動簽名與首屏黑膠留聲機" width="96%" />
+  <br /><br />
+  <p><b>📊 v2.6.1 站長工具箱：管理員專屬 API 額度看板 · 首則外鏈靜默攔截 & 30 天攔截箱（本地 D1 AI）</b></p>
+  <img src="docs/assets/duo/duo-v26-quota-ai.webp" alt="v2.6.1 站長專屬 API 額度看板與 30 天可恢復攔截箱、本地 D1 AI 自學習面板" width="96%" />
+  <br /><br />
   <p><b>🛡️ 防廣告全家桶：表情包題庫 · 五層護盾 · 6 組屏蔽詞預設 & Split View 直聊</b></p>
   <img src="docs/assets/duo/duo-shield-all.webp" alt="防廣告全家桶：表情包題庫、五層護盾、6 組屏蔽詞預設與 Split View 直聊" width="96%" />
   <br /><br />

@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import AchievementBadgeIcon from './AchievementBadges.jsx';
+import { CommentSignatureCard, CommentSignatureSheet } from './CommentSignatureCard.jsx';
 import { Avatar, StubEmblem, TicketEmblem } from './Emblems.jsx';
 import LaunchGuideCard from './LaunchGuideCard.jsx';
 import PetTurntableCard from './PetTurntableCard.jsx';
@@ -76,6 +77,7 @@ function TicketTab({
   checkinLoading,
   daylightPos = 1,
   bannerConfig = null,
+  commentConfig = null,
   petConfig = null,
   petMigration = null,
   player = null,
@@ -155,6 +157,7 @@ function TicketTab({
   const [statusSheetOpen, setStatusSheetOpen] = useState(false);
   const [statusSaving, setStatusSaving] = useState(false);
   const [statusInitial, setStatusInitial] = useState(null);
+  const [commentSheetOpen, setCommentSheetOpen] = useState(false);
   const [bannerLoadedSrc, setBannerLoadedSrc] = useState('');
   const [bannerFailedSrc, setBannerFailedSrc] = useState('');
   const [bannerDetectedRatio, setBannerDetectedRatio] = useState(null);
@@ -162,6 +165,11 @@ function TicketTab({
   const bannerImgRef = useRef(null);
 
   const effectiveBanner = bannerConfig ?? config?.ui?.banner ?? null;
+  const effectiveComment = commentConfig ?? config?.ui?.comment ?? null;
+  const showCommentSignature = Boolean(
+    effectiveComment?.enabled &&
+      (String(effectiveComment?.top?.text || '').trim() || String(effectiveComment?.reply?.text || '').trim())
+  );
   const bannerSrc = effectiveBanner?.enabled && effectiveBanner?.src ? String(effectiveBanner.src) : '';
   const bannerFx = Number.isFinite(Number(effectiveBanner?.fx))
     ? Math.min(Math.max(Math.round(Number(effectiveBanner.fx)), 0), 100)
@@ -1308,6 +1316,18 @@ function TicketTab({
           </div>
         </div>
 
+        {showCommentSignature && (
+          <CommentSignatureCard
+            comment={effectiveComment}
+            avatarSrc={ownerAvatarSrc}
+            fallbackName={cardTitle}
+            isAdmin={isAdmin}
+            onEdit={() => setCommentSheetOpen(true)}
+            onReplyPm={openBotPm}
+            onToast={onToast}
+          />
+        )}
+
         {renderMusicCard()}
           </div>
           {(isAdmin || showProfilePetCard) && (
@@ -1321,6 +1341,17 @@ function TicketTab({
         {renderPoweredBy()}
         {renderShareSheet()}
         {renderGetSameModal()}
+        {isAdmin && (
+          <CommentSignatureSheet
+            open={commentSheetOpen}
+            initialComment={adminConfig?.ui?.comment ?? effectiveComment}
+            avatarSrc={ownerAvatarSrc}
+            fallbackName={cardTitle}
+            onClose={() => setCommentSheetOpen(false)}
+            onSaved={onStatusUpdated}
+            onToast={onToast}
+          />
+        )}
 
         {/* Levels Sheet */}
         {showLevels && (
@@ -1368,8 +1399,32 @@ function TicketTab({
 
   // --- Mode A: Clean Personal Card Ticket Stub (Default for @Rose202_bot) ---
   const hasSecondaryCards = Boolean(
-    (profile.socials?.length || 0) > 0 || musicTracks.length > 0 || etiquetteLines.length > 0
+    (profile.socials?.length || 0) > 0 ||
+      musicTracks.length > 0 ||
+      showProfilePetCard ||
+      etiquetteLines.length > 0
   );
+
+  const renderEtiquetteCard = () =>
+    etiquetteLines.length > 0 ? (
+      <div className="card">
+        <div className="card-header" style={{ marginBottom: 10 }}>
+          <span className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <HeartHandshake size={15} color="var(--accent)" />
+            {displayNoteTitle}
+          </span>
+        </div>
+
+        <div className="etiquette-list">
+          {etiquetteLines.map((line, i) => (
+            <div className="etiquette-item" key={i}>
+              <span className="etiquette-num">{i + 1}</span>
+              <span>{line}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    ) : null;
 
   const renderBannerLightbox = () =>
     bannerLightboxOpen &&
@@ -1542,6 +1597,18 @@ function TicketTab({
         )}
       </div>
 
+      {showCommentSignature && (
+        <CommentSignatureCard
+          comment={effectiveComment}
+          avatarSrc={ownerAvatarSrc}
+          fallbackName={cardTitle}
+          isAdmin={isAdmin}
+          onEdit={() => setCommentSheetOpen(true)}
+          onReplyPm={openBotPm}
+          onToast={onToast}
+        />
+      )}
+
       {profile.notice && (
         <div
           className="card"
@@ -1596,34 +1663,16 @@ function TicketTab({
       {/* Music Playlist Card (Auto-hidden when empty or disabled) */}
       {renderMusicCard()}
 
-      {/* Contact Etiquette Card (Visible to everyone when filled) */}
-      {etiquetteLines.length > 0 && (
-        <div className="card">
-          <div className="card-header" style={{ marginBottom: 10 }}>
-            <span className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <HeartHandshake size={15} color="var(--accent)" />
-              {displayNoteTitle}
-            </span>
-          </div>
-
-          <div className="etiquette-list">
-            {etiquetteLines.map((line, i) => (
-              <div className="etiquette-item" key={i}>
-                <span className="etiquette-num">{i + 1}</span>
-                <span>{line}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* Place Vinyl Turntable / Pet directly under Playlist so it's visible above the fold; fall back to Etiquette when absent */}
+      {showProfilePetCard ? renderProfilePetCard() : renderEtiquetteCard()}
         </div>
       )}
 
-      {/* Admin-only single-line protection / pending-review status strip + Pet / Turntable companion */}
-      {(isAdmin || showProfilePetCard) && (
+      {/* Admin-only protection status strip + Etiquette (tucked cleanly below the fold when Turntable occupies the right slot) */}
+      {(isAdmin || (showProfilePetCard && etiquetteLines.length > 0)) && (
         <div className="ticket-col-admin">
           {renderAdminStatusStrip()}
-          {renderProfilePetCard()}
+          {showProfilePetCard ? renderEtiquetteCard() : null}
         </div>
       )}
       </div>
@@ -1631,6 +1680,17 @@ function TicketTab({
       {renderVisitCounter()}
       {renderPoweredBy()}
       {renderStatusSheet()}
+      {isAdmin && (
+        <CommentSignatureSheet
+          open={commentSheetOpen}
+          initialComment={adminConfig?.ui?.comment ?? effectiveComment}
+          avatarSrc={ownerAvatarSrc}
+          fallbackName={cardTitle}
+          onClose={() => setCommentSheetOpen(false)}
+          onSaved={onStatusUpdated}
+          onToast={onToast}
+        />
+      )}
       {renderShareSheet()}
       {renderGetSameModal()}
       {renderBannerLightbox()}
