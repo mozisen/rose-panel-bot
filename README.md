@@ -416,6 +416,14 @@ RosePanel Bot **免费、开源、零数据收集**。<br />
 
 ---
 
+## <img src="docs/assets/stickers/hug.webp" width="22" height="22" align="absmiddle" /> 贡献者
+
+<a href="https://github.com/mango0114/rose-panel-bot/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=mango0114/rose-panel-bot&columns=12" alt="Contributors" />
+</a>
+
+---
+
 <div align="center">
   <br />
   <img src="docs/assets/stickers/star.webp" width="20" height="20" align="absmiddle" /> <b>如果这个项目对您有帮助，请给个 Star 支持一下！</b> <img src="docs/assets/stickers/sakura.webp" width="20" height="20" align="absmiddle" /><br /><br />

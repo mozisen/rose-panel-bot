@@ -313,6 +313,14 @@ If it blocked Telegram spam for you or gave you a personal panel you enjoy, feel
 
 ---
 
+## <img src="docs/assets/stickers/hug.webp" width="22" height="22" align="absmiddle" /> Contributors
+
+<a href="https://github.com/mango0114/rose-panel-bot/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=mango0114/rose-panel-bot&columns=12" alt="Contributors" />
+</a>
+
+---
+
 <div align="center">
   <br />
   <img src="docs/assets/stickers/star.webp" width="20" height="20" align="absmiddle" /> <b>If you find RosePanel Bot useful, please consider giving it a Star!</b> <img src="docs/assets/stickers/sakura.webp" width="20" height="20" align="absmiddle" /><br /><br />
