@@ -343,6 +343,47 @@ export default {
       });
     }
 
+    // One-way fallback: Turnstile widget failed to load (network / region / invalid site key)
+    // -> switch the SAME challenge to self-hosted curve_drag. Failures, pending messages and
+    // escalation flag are preserved, so this can never be used to reset or skip verification.
+    if (url.pathname === '/verify-fallback' && request.method === 'POST') {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: '无效请求' }, 400);
+      }
+      const vid = String(body?.verifyId || '');
+      if (!vid) {
+        return jsonResponse({ ok: false, error: '验证参数缺失' }, 400);
+      }
+      const state = await safeGetJSON(env.TOPIC_MAP, `chal:${vid}`, null);
+      if (!state) {
+        return jsonResponse({ ok: false, error: '验证会话已过期，请回到私聊重新发送消息' }, 410);
+      }
+      const caller = await verifyWebAppCaller(request, env, state);
+      if (!caller.ok) {
+        return jsonResponse({ ok: false, error: caller.error }, caller.status);
+      }
+      if (state.mode === 'curve_drag') {
+        return jsonResponse({ ok: true, mode: 'curve_drag' });
+      }
+      if (state.mode !== 'turnstile') {
+        return jsonResponse({ ok: false, error: '当前验证模式不支持切换' }, 400);
+      }
+      const errorCode = String(body?.errorCode || '').replace(/[^\w.-]/g, '').slice(0, 32);
+      await safePutJSON(
+        env.TOPIC_MAP,
+        `chal:${vid}`,
+        { ...state, mode: 'curve_drag', turnstileFallback: errorCode || 'unknown' },
+        { expirationTtl: 300 }
+      );
+      if (state.userId) {
+        await env.TOPIC_MAP.put(`user_challenge:${state.userId}`, vid, { expirationTtl: 300 }).catch(() => {});
+      }
+      return jsonResponse({ ok: true, mode: 'curve_drag' });
+    }
+
     // Strict WebApp verification submit (Curve Drag OR Cloudflare Turnstile)
     if (url.pathname === '/verify-submit' && request.method === 'POST') {
       let body;

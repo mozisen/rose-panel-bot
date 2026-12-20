@@ -13,7 +13,7 @@ export function renderTurnstileVerifyPage(siteKey, verifyId) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>人机安全验证 · RosePanel</title>
   <script src="https://telegram.org/js/telegram-web-app.js" async></script>
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer onerror="window.__tsLoadFailed = true"></script>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -54,6 +54,21 @@ export function renderTurnstileVerifyPage(siteKey, verifyId) {
     }
     .status.ok { color: #16935d; }
     .status.err { color: #d43448; }
+    .fallback { display: none; margin-top: 14px; }
+    .fallback.show { display: block; }
+    .fallback-btn {
+      width: 100%;
+      border: 0;
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #fff;
+      background: #a32952;
+      cursor: pointer;
+    }
+    .fallback-btn:disabled { opacity: 0.6; cursor: default; }
+    .fallback-tip { margin: 8px 0 0; font-size: 12px; color: #8a7880; line-height: 1.5; }
   </style>
 </head>
 <body>
@@ -65,6 +80,10 @@ export function renderTurnstileVerifyPage(siteKey, verifyId) {
       <div class="cf-turnstile" data-sitekey="${safeKey}" data-callback="onTurnstileSuccess" data-error-callback="onTurnstileError"></div>
     </div>
     <div id="status" class="status">正在加载安全验证组件…</div>
+    <div id="fallback" class="fallback">
+      <button id="fallback-btn" class="fallback-btn" type="button">〰️ 改用拖拽验证</button>
+      <p class="fallback-tip">Cloudflare 验证加载不出来？可改用曲线拖拽完成验证，效果相同。</p>
+    </div>
   </div>
   <script>
     function getTg() { return (window.Telegram && window.Telegram.WebApp) || null; }
@@ -85,11 +104,58 @@ export function renderTurnstileVerifyPage(siteKey, verifyId) {
     initTg();
     window.addEventListener('load', initTg);
     const statusEl = document.getElementById('status');
-    window.onTurnstileError = function() {
+    const fallbackEl = document.getElementById('fallback');
+    const fallbackBtn = document.getElementById('fallback-btn');
+    let solved = false;
+    let lastErrorCode = '';
+    function showFallback() {
+      if (!solved) fallbackEl.className = 'fallback show';
+    }
+    window.onTurnstileError = function(code) {
+      lastErrorCode = String(code || '');
       statusEl.className = 'status err';
-      statusEl.textContent = '验证组件加载失败，请刷新重试。';
+      statusEl.textContent = '验证组件加载失败' + (lastErrorCode ? '（' + lastErrorCode + '）' : '') + '，可改用下方拖拽验证。';
+      showFallback();
+      return true;
     };
+    // Script blocked entirely (no error-callback fires) or widget stuck: offer fallback after a short wait
+    setTimeout(function() {
+      if (window.__tsLoadFailed || !window.turnstile) {
+        lastErrorCode = lastErrorCode || 'script_load';
+        statusEl.className = 'status err';
+        statusEl.textContent = '验证组件加载失败，可改用下方拖拽验证。';
+      }
+      showFallback();
+    }, 8000);
+    fallbackBtn.addEventListener('click', async function() {
+      fallbackBtn.disabled = true;
+      statusEl.className = 'status';
+      statusEl.textContent = '正在切换到拖拽验证…';
+      try {
+        const res = await fetch('/verify-fallback', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Telegram-Init-Data': getInitData(),
+          },
+          body: JSON.stringify({ verifyId: '${safeVid}', errorCode: lastErrorCode })
+        });
+        const data = await res.json().catch(function() { return {}; });
+        if (res.ok && data.ok) {
+          window.location.replace('/verify?vid=' + encodeURIComponent('${safeVid}') + (window.location.hash || ''));
+          return;
+        }
+        statusEl.className = 'status err';
+        statusEl.textContent = '❌ ' + (data.error || '切换失败，请回到私聊重试');
+      } catch (e) {
+        statusEl.className = 'status err';
+        statusEl.textContent = '❌ 网络异常，请稍后再试';
+      }
+      fallbackBtn.disabled = false;
+    });
     window.onTurnstileSuccess = async function(token) {
+      solved = true;
+      fallbackEl.className = 'fallback';
       statusEl.className = 'status';
       statusEl.textContent = '正在核验，请稍候…';
       try {

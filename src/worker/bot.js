@@ -1862,6 +1862,7 @@ async function startVerificationChallenge(env, requestOrigin, msg, config, risk 
   let carriedRefreshes = 0;
   let carriedPending = [];
   let carriedEscalation = false;
+  let carriedTurnstileFallback = '';
   const existingChalId = await env.TOPIC_MAP.get(`user_challenge:${uid}`);
   if (existingChalId) {
     const existingState = await safeGetJSON(env.TOPIC_MAP, `chal:${existingChalId}`, null);
@@ -1893,6 +1894,8 @@ async function startVerificationChallenge(env, requestOrigin, msg, config, risk 
       );
       // A visitor already escalated to strict verification must not downgrade by re-sending /start
       carriedEscalation = Boolean(existingState.escalated);
+      // Visitor whose Turnstile widget failed and fell back to curve_drag must not be sent back to Turnstile
+      carriedTurnstileFallback = existingState.turnstileFallback || '';
       carriedPending = Array.isArray(existingState.pending) ? existingState.pending.slice(0, 3) : [];
       await env.TOPIC_MAP.delete(`chal:${existingChalId}`);
       await env.TOPIC_MAP.delete(`curve:${existingChalId}`);
@@ -1928,7 +1931,7 @@ async function startVerificationChallenge(env, requestOrigin, msg, config, risk 
     carriedEscalation || (config.pmBot.smartEscalation !== false && risk?.isHighRisk)
   );
   let mode = shouldEscalate ? escalateTo : desiredMode;
-  if (mode === 'turnstile' && !turnstileReady) mode = 'curve_drag';
+  if (mode === 'turnstile' && (!turnstileReady || carriedTurnstileFallback)) mode = 'curve_drag';
   if (mode === 'sticker_quiz' && !hasStickerBank) mode = 'emoji';
   const verifyId = randomId(12);
 
@@ -1966,6 +1969,7 @@ async function startVerificationChallenge(env, requestOrigin, msg, config, risk 
     userId: uid,
     failures: carriedFailures,
     escalated: shouldEscalate,
+    ...(carriedTurnstileFallback ? { turnstileFallback: carriedTurnstileFallback } : {}),
     challengeChatId: msg.chat.id,
     welcomePhotoMessageId,
     user: {

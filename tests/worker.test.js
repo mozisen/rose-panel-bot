@@ -11389,6 +11389,114 @@ describe('Self-hosted Broken-Curve Drag-to-Connect Verification (v2.3.0)', () =>
     }
   });
 
+  it('falls back a broken Turnstile challenge to curve_drag without resetting failures or pending', async () => {
+    const kv = createMemoryKV();
+    const botToken = '123456:TS_FALLBACK';
+    const env = {
+      TOPIC_MAP: kv,
+      BOT_TOKEN: botToken,
+      ADMIN_IDS: '10001',
+      TURNSTILE_SITE_KEY: 'site',
+      TURNSTILE_SECRET: 'secret',
+    };
+    await savePanelConfig(env, { pmBot: { verificationMode: 'turnstile', enableCasCheck: false } });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true, result: { message_id: 1300 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    try {
+      await handleTelegramUpdate(
+        {
+          message: {
+            message_id: 7,
+            from: { id: 83001, first_name: 'TsGuest' },
+            chat: { id: 83001, type: 'private' },
+            text: 'hello there',
+          },
+        },
+        env,
+        'https://panel.test'
+      );
+      const vid = await kv.get('user_challenge:83001');
+      const before = JSON.parse(await kv.get(`chal:${vid}`));
+      expect(before.mode).toBe('turnstile');
+      await kv.put(`chal:${vid}`, JSON.stringify({ ...before, failures: 1 }));
+
+      const pageHtml = await (await worker.fetch(new Request(`https://panel.test/verify?vid=${vid}`), env)).text();
+      expect(pageHtml).toContain('/verify-fallback');
+      expect(pageHtml).toContain('改用拖拽验证');
+
+      const post = (init, extra = {}) =>
+        worker.fetch(
+          new Request('https://panel.test/verify-fallback', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...(init ? { 'X-Telegram-Init-Data': init } : {}) },
+            body: JSON.stringify({ verifyId: vid, errorCode: '600010<x>', ...extra }),
+          }),
+          env
+        );
+      expect((await post('')).status).toBe(401);
+      const wrongInit = await signInitData(
+        { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 99999 }) },
+        botToken
+      );
+      expect((await post(wrongInit)).status).toBe(403);
+      expect(JSON.parse(await kv.get(`chal:${vid}`)).mode).toBe('turnstile');
+
+      const validInit = await signInitData(
+        { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 83001 }) },
+        botToken
+      );
+      const okRes = await post(validInit);
+      expect(okRes.status).toBe(200);
+      const after = JSON.parse(await kv.get(`chal:${vid}`));
+      expect(after.mode).toBe('curve_drag');
+      expect(after.failures).toBe(1);
+      expect(after.pending).toEqual(before.pending);
+      expect(after.turnstileFallback).toBe('600010x');
+
+      // Idempotent second call, and the reloaded page is now the curve puzzle
+      expect((await post(validInit)).status).toBe(200);
+      const curveHtml = await (await worker.fetch(new Request(`https://panel.test/verify?vid=${vid}`), env)).text();
+      expect(curveHtml).toContain('拖动补全缺口曲线');
+
+      // Turnstile submit is rejected after fallback
+      const tsSubmit = await worker.fetch(
+        new Request('https://panel.test/verify-submit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': validInit },
+          body: JSON.stringify({ verifyId: vid, token: 'tok' }),
+        }),
+        env
+      );
+      expect(tsSubmit.status).not.toBe(200);
+
+      // Re-sending /start keeps the visitor on curve_drag instead of bouncing back to Turnstile
+      await handleTelegramUpdate(
+        {
+          message: {
+            message_id: 8,
+            from: { id: 83001, first_name: 'TsGuest' },
+            chat: { id: 83001, type: 'private' },
+            text: '/start',
+          },
+        },
+        env,
+        'https://panel.test'
+      );
+      const vid2 = await kv.get('user_challenge:83001');
+      expect(vid2).not.toBe(vid);
+      const restarted = JSON.parse(await kv.get(`chal:${vid2}`));
+      expect(restarted.mode).toBe('curve_drag');
+      expect(restarted.failures).toBe(1);
+      expect(restarted.turnstileFallback).toBe('600010x');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it.each(['kv', 'd1'])(
     'enforces initData binding, atomic single-use nonce, refresh caps, failure cooldown, and idempotent completion [%s]',
     async (storageMode) => {
