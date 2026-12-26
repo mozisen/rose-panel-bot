@@ -79,6 +79,13 @@ import {
 } from './visitors.js';
 import { TOPIC_MSG_MAP_PREFIX, TOPIC_MSG_MAP_TTL_SECONDS, getStore } from './store/index.js';
 import { claimInIsolate, generateCurveChallenge } from './curveCaptcha.js';
+import {
+  DIGIT_CAPTCHA_MAX_REFRESHES,
+  DIGIT_CAPTCHA_REFRESH_COOLDOWN_MS,
+  DIGIT_CAPTCHA_TTL_SEC,
+  generateDigitCaptcha,
+  normalizeDigitCaptchaAnswer,
+} from './digitCaptcha.js';
 
 export { TOPIC_MSG_MAP_PREFIX, TOPIC_MSG_MAP_TTL_SECONDS };
 export const WEBHOOK_UPDATES_REV_KEY = 'webhook:updates_rev';
@@ -1837,9 +1844,172 @@ export async function handleCurveVerifyFailure(env, verifyId, state, curveState,
   };
 }
 
+function buildDigitCaptchaCaption({ welcomeHeaderHtml = '', prefixHtml = '' } = {}) {
+  const core = [
+    '🔢 <b>请从左到右输入 5 个深蓝色大数字，跳过灰色小数字。</b>',
+    '',
+    '<i>2 分钟内有效，15 秒后可发 /start 或点下方按钮换图。</i>',
+  ].join('\n');
+  const full = `${welcomeHeaderHtml}${prefixHtml}${core}`;
+  if (visibleTextLength(full) <= TG_CAPTION_LIMIT) return full;
+  return `${prefixHtml}${core}`;
+}
+
+async function sendDigitCaptchaPhoto(env, chatId, pngBytes, captionHtml, verifyId) {
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  fd.append('photo', new Blob([pngBytes], { type: 'image/png' }), 'captcha.png');
+  fd.append('caption', captionHtml);
+  fd.append('parse_mode', 'HTML');
+  fd.append(
+    'reply_markup',
+    JSON.stringify({
+      inline_keyboard: [[{ text: '🔄 换一张图片', callback_data: `v:${verifyId}:refresh` }]],
+    })
+  );
+  return tgCallForm(env, 'sendPhoto', fd);
+}
+
+/**
+ * Handles a visitor's text digit submission against an active `image_code` challenge.
+ * Enforces atomic completion (`vclaim:done`) and atomic failure budgets (`vfail:<uid>`).
+ */
+async function handleDigitCaptchaSubmission(env, requestOrigin, msg, config, verifyId, state, candidate) {
+  const nowMs = Date.now();
+  const uid = String(state.userId);
+
+  // Atomic per-image attempt lock defeats parallel burst guessing against the same captcha image
+  const tryClaimed = await claimVerifyOnce(
+    env,
+    `vclaim:imgtry:${verifyId}:${Number(state.failures || 0)}:${Number(state.issuedAt || 0)}`,
+    60
+  );
+  if (!tryClaimed) {
+    return;
+  }
+
+  if (candidate === String(state.code || '')) {
+    const ttlDays = Math.max(1, Number(config.pmBot.verifiedDays || 30));
+    const prevVerified = await env.TOPIC_MAP.get(`verified:${uid}`);
+    if (prevVerified !== 'trusted') {
+      await env.TOPIC_MAP.put(`verified:${uid}`, 'image_code:v1', {
+        expirationTtl: ttlDays * 86400,
+      });
+      await startVisitorProbation(env, uid, config, { prevVerified });
+      await invalidateVisitorSummaryCache(env).catch(() => {});
+    }
+    await env.TOPIC_MAP.delete(`needs_verify:${uid}`);
+    await env.TOPIC_MAP.delete(`verify_cool:${uid}`);
+    await env.TOPIC_MAP.delete(`verify_cool_hint:${uid}`);
+
+    const doneClaimed = await claimVerifyOnce(env, `vclaim:done:${verifyId}`, 600);
+    if (!doneClaimed) {
+      return;
+    }
+
+    await env.TOPIC_MAP.delete(`chal:${verifyId}`);
+    await env.TOPIC_MAP.delete(`user_challenge:${uid}`);
+
+    if (state.challengeChatId && state.challengeMessageId) {
+      await tgCall(env, 'editMessageReplyMarkup', {
+        chat_id: state.challengeChatId,
+        message_id: state.challengeMessageId,
+        reply_markup: { inline_keyboard: [] },
+      }).catch(() => {});
+    }
+
+    const hasPending = Array.isArray(state.pending) && state.pending.length > 0;
+    const doneText = hasPending
+      ? '✅ <b>图形验证码已通过！</b>您的消息已自动送达给主人，请耐心等待回复（也可继续直接打字补充）🌸'
+      : '✅ <b>图形验证码已通过！</b>\n\n现在您可以直接在下方输入框打字（或发图片 / 语音）给主人留言啦 🌸';
+    const doneMarkup =
+      !hasPending && config.pmBot.showPanelButtonInWelcome !== false
+        ? { inline_keyboard: [[buildPanelButton(env, requestOrigin, '✨ 查看个人面板', { isGroup: false })]] }
+        : undefined;
+
+    await tgCall(env, 'sendMessage', {
+      chat_id: msg.chat.id,
+      text: doneText,
+      parse_mode: 'HTML',
+      ...(doneMarkup ? { reply_markup: doneMarkup } : {}),
+    }).catch(() => {});
+
+    await flushPendingMessages(env, requestOrigin, state, config);
+    return;
+  }
+
+  // Wrong digit sequence -> consume failure budget & issue a fresh image (or lock out)
+  const maxFails = Math.max(1, Number(config.pmBot.maxVerifyFailures || 2));
+  const cooldownMins = Math.max(1, Number(config.pmBot.cooldownMinutes || 10));
+  const nextFails = (Number(state.failures) || 0) + 1;
+
+  let atomicBudgetOk = true;
+  if (maxFails <= 1) {
+    atomicBudgetOk = false;
+  } else {
+    const store = getStore(env);
+    if (store?.checkRateLimit) {
+      atomicBudgetOk = await store.checkRateLimit(`vfail:${uid}`, maxFails - 1, cooldownMins * 60);
+    }
+  }
+
+  if (!atomicBudgetOk || nextFails >= maxFails) {
+    await env.TOPIC_MAP.put(`verify_cool:${uid}`, '1', { expirationTtl: cooldownMins * 60 });
+    await env.TOPIC_MAP.delete(`verify_cool_hint:${uid}`);
+    await env.TOPIC_MAP.delete(`chal:${verifyId}`);
+    await env.TOPIC_MAP.delete(`user_challenge:${uid}`);
+    await recordBlockedSpam(env, config, {
+      reason: 'image_code_fail',
+      uid,
+      user: msg.from || state.user,
+      detail: `${maxFails}x`,
+      preview: state.pending?.[0]?.preview || '',
+    });
+    if (state.challengeChatId && state.challengeMessageId) {
+      await tgCall(env, 'editMessageReplyMarkup', {
+        chat_id: state.challengeChatId,
+        message_id: state.challengeMessageId,
+        reply_markup: { inline_keyboard: [] },
+      }).catch(() => {});
+    }
+    await tgCall(env, 'sendMessage', {
+      chat_id: msg.chat.id,
+      text: `⏳ <b>验证失败次数过多</b>，请于 ${cooldownMins} 分钟后再试。`,
+      parse_mode: 'HTML',
+    }).catch(() => {});
+    return;
+  }
+
+  // Still has attempts remaining -> delete old photo and send a brand-new captcha image
+  const remaining = Math.max(1, maxFails - nextFails);
+  const nextCap = await generateDigitCaptcha();
+  if (state.challengeChatId && state.challengeMessageId) {
+    await tgCall(env, 'deleteMessage', {
+      chat_id: state.challengeChatId,
+      message_id: state.challengeMessageId,
+    }).catch(() => {});
+  }
+  const caption = buildDigitCaptchaCaption({
+    prefixHtml: `❌ 输入有误，已换一张新图（还剩 <b>${remaining}</b> 次机会）。\n\n`,
+  });
+  const sent = await sendDigitCaptchaPhoto(env, msg.chat.id, nextCap.pngBytes, caption, verifyId);
+  const nextState = {
+    ...state,
+    code: nextCap.code,
+    failures: nextFails,
+    issuedAt: nowMs,
+    expiresAt: nowMs + DIGIT_CAPTCHA_TTL_SEC * 1000,
+    challengeChatId: msg.chat.id,
+    challengeMessageId: sent?.result?.message_id || null,
+  };
+  await safePutJSON(env.TOPIC_MAP, `chal:${verifyId}`, nextState, { expirationTtl: DIGIT_CAPTCHA_TTL_SEC });
+  await env.TOPIC_MAP.put(`user_challenge:${uid}`, verifyId, { expirationTtl: DIGIT_CAPTCHA_TTL_SEC });
+}
+
 async function startVerificationChallenge(env, requestOrigin, msg, config, risk = null, options = {}) {
   const { fromStart = false, refreshExisting = false } = options;
   const uid = String(msg.from.id);
+  const nowMs = Date.now();
 
   // Check cooldown lock (after repeated failed attempts or honeypot trigger)
   const inCooldown = await env.TOPIC_MAP.get(`verify_cool:${uid}`);
@@ -1863,10 +2033,56 @@ async function startVerificationChallenge(env, requestOrigin, msg, config, risk 
   let carriedPending = [];
   let carriedEscalation = false;
   let carriedTurnstileFallback = '';
+  let expiredImageCodeNotice = false;
   const existingChalId = await env.TOPIC_MAP.get(`user_challenge:${uid}`);
   if (existingChalId) {
     const existingState = await safeGetJSON(env.TOPIC_MAP, `chal:${existingChalId}`, null);
-    if (existingState && !fromStart && !refreshExisting) {
+    if (existingState && existingState.mode === 'image_code') {
+      const isExpired = Number(existingState.expiresAt || 0) > 0 && nowMs >= Number(existingState.expiresAt);
+      if (!isExpired && (fromStart || refreshExisting)) {
+        const elapsedMs = nowMs - Number(existingState.issuedAt || 0);
+        if (elapsedMs < DIGIT_CAPTCHA_REFRESH_COOLDOWN_MS) {
+          const waitSec = Math.max(1, Math.ceil((DIGIT_CAPTCHA_REFRESH_COOLDOWN_MS - elapsedMs) / 1000));
+          await tgCall(env, 'sendMessage', {
+            chat_id: msg.chat.id,
+            text: `⏳ 请等待 ${waitSec} 秒后再发 /start 换图，或直接输入上方图片中的 5 个深蓝色大数字。`,
+          }).catch(() => {});
+          return;
+        }
+        if (Number(existingState.refreshCount || 0) >= DIGIT_CAPTCHA_MAX_REFRESHES) {
+          await tgCall(env, 'sendMessage', {
+            chat_id: msg.chat.id,
+            text: '🔢 已达本次换图上限，请直接输入上方图片中的 5 个深蓝色大数字（跳过灰色小数字）。',
+          }).catch(() => {});
+          return;
+        }
+      } else if (!isExpired && !fromStart && !refreshExisting) {
+        // Pure-text numeric message counts as a verification attempt (never queued as chat message)
+        const hasMedia = Boolean(msg.photo || msg.document || msg.video || msg.sticker || msg.audio || msg.voice);
+        const candidate = !hasMedia ? normalizeDigitCaptchaAnswer(msg.text || '') : null;
+        if (candidate !== null) {
+          await handleDigitCaptchaSubmission(env, requestOrigin, msg, config, existingChalId, existingState, candidate);
+          return;
+        }
+        // Regular chat message while image captcha is active -> queue (up to 3) & remind user
+        if (!risk?.isHighRisk) {
+          const pending = Array.isArray(existingState.pending) ? existingState.pending : [];
+          if (pending.length < 3) {
+            pending.push(serializePendingMessage(msg));
+            existingState.pending = pending;
+            const remainSec = Math.max(60, Math.ceil((Number(existingState.expiresAt || nowMs) - nowMs) / 1000));
+            await safePutJSON(env.TOPIC_MAP, `chal:${existingChalId}`, existingState, { expirationTtl: remainSec });
+          }
+        }
+        await tgCall(env, 'sendMessage', {
+          chat_id: msg.chat.id,
+          text: '🔢 请先从左到右输入上方图片中的 5 个深蓝色大数字（跳过灰色小数字），通过后会自动送达您的消息。',
+        });
+        return;
+      } else if (isExpired) {
+        expiredImageCodeNotice = true;
+      }
+    } else if (existingState && !fromStart && !refreshExisting) {
       // Do not queue suspicious forwarded/link ad payloads before verification
       if (!risk?.isHighRisk) {
         const pending = Array.isArray(existingState.pending) ? existingState.pending : [];
@@ -1892,6 +2108,9 @@ async function startVerificationChallenge(env, requestOrigin, msg, config, risk 
         Number(existingCurve?.refreshCount || 0),
         Number(existingState.refreshCount || 0)
       );
+      if (existingState.mode === 'image_code') {
+        carriedRefreshes = expiredImageCodeNotice ? 0 : carriedRefreshes + 1;
+      }
       // A visitor already escalated to strict verification must not downgrade by re-sending /start
       carriedEscalation = Boolean(existingState.escalated);
       // Visitor whose Turnstile widget failed and fell back to curve_drag must not be sent back to Turnstile
@@ -2015,6 +2234,29 @@ async function startVerificationChallenge(env, requestOrigin, msg, config, risk 
     await safePutJSON(env.TOPIC_MAP, `chal:${verifyId}`, baseState, { expirationTtl: 300 });
     await env.TOPIC_MAP.put(`user_challenge:${uid}`, verifyId, { expirationTtl: 300 });
     return;
+  }
+
+  // Self-Hosted Image Digit Captcha Mode (`image_code`): 5 large dark-blue digits + 3 small gray distractors
+  if (mode === 'image_code') {
+    const cap = await generateDigitCaptcha();
+    const prefixHtml = expiredImageCodeNotice
+      ? '⏰ 上一张验证码已过期，已为您发送新图片。\n\n'
+      : '';
+    const captionHtml = buildDigitCaptchaCaption({ welcomeHeaderHtml, prefixHtml });
+    try {
+      const sentPhoto = await sendDigitCaptchaPhoto(env, msg.chat.id, cap.pngBytes, captionHtml, verifyId);
+      baseState.code = cap.code;
+      baseState.issuedAt = nowMs;
+      baseState.expiresAt = nowMs + DIGIT_CAPTCHA_TTL_SEC * 1000;
+      baseState.refreshCount = carriedRefreshes;
+      baseState.challengeMessageId = sentPhoto?.result?.message_id || null;
+      await safePutJSON(env.TOPIC_MAP, `chal:${verifyId}`, baseState, { expirationTtl: DIGIT_CAPTCHA_TTL_SEC });
+      await env.TOPIC_MAP.put(`user_challenge:${uid}`, verifyId, { expirationTtl: DIGIT_CAPTCHA_TTL_SEC });
+      return;
+    } catch {
+      // Gracefully fall back to zero-latency Emoji mode if sendPhoto fails transiently
+      baseState.mode = 'emoji';
+    }
   }
 
   // Custom Telegram Sticker Quiz Mode (`sticker_quiz`)
@@ -2560,6 +2802,71 @@ async function handleCallbackQuery(env, requestOrigin, cq, config) {
     }
     if (String(cq.from.id) !== String(state.userId)) {
       await tgCall(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: '仅限本人点击', show_alert: true });
+      return;
+    }
+
+    // Image Digit Captcha refresh button: v:<verifyId>:refresh (15s cooldown, max 5 refreshes)
+    if (idxStr === 'refresh' && state.mode === 'image_code') {
+      const nowMs = Date.now();
+      if (Number(state.expiresAt || 0) > 0 && nowMs >= Number(state.expiresAt)) {
+        await tgCall(env, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: '⏰ 验证码已过期，请发送 /start 获取新图片。',
+          show_alert: true,
+        }).catch(() => {});
+        return;
+      }
+      const elapsedMs = nowMs - Number(state.issuedAt || 0);
+      if (elapsedMs < DIGIT_CAPTCHA_REFRESH_COOLDOWN_MS) {
+        const waitSec = Math.max(1, Math.ceil((DIGIT_CAPTCHA_REFRESH_COOLDOWN_MS - elapsedMs) / 1000));
+        await tgCall(env, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: `⏳ 请等待 ${waitSec} 秒后再换图`,
+        }).catch(() => {});
+        return;
+      }
+      const nextRefreshCount = Number(state.refreshCount || 0) + 1;
+      if (nextRefreshCount > DIGIT_CAPTCHA_MAX_REFRESHES) {
+        await tgCall(env, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: '已达本次换图上限，请直接输入图中深蓝色大数字。',
+          show_alert: true,
+        }).catch(() => {});
+        return;
+      }
+      const refreshClaimed = await claimVerifyOnce(env, `vclaim:imgref:${verifyId}:${nextRefreshCount}`, 60);
+      if (!refreshClaimed) {
+        await tgCall(env, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: '正在换图，请稍候…',
+        }).catch(() => {});
+        return;
+      }
+      const nextCap = await generateDigitCaptcha();
+      const chatId = cq.message?.chat?.id || state.challengeChatId;
+      const caption = buildDigitCaptchaCaption();
+      const sent = await sendDigitCaptchaPhoto(env, chatId, nextCap.pngBytes, caption, verifyId);
+      if (state.challengeMessageId && chatId) {
+        await tgCall(env, 'deleteMessage', {
+          chat_id: chatId,
+          message_id: state.challengeMessageId,
+        }).catch(() => {});
+      }
+      const updatedState = {
+        ...state,
+        code: nextCap.code,
+        issuedAt: nowMs,
+        expiresAt: nowMs + DIGIT_CAPTCHA_TTL_SEC * 1000,
+        refreshCount: nextRefreshCount,
+        challengeChatId: chatId,
+        challengeMessageId: sent?.result?.message_id || null,
+      };
+      await safePutJSON(env.TOPIC_MAP, `chal:${verifyId}`, updatedState, { expirationTtl: DIGIT_CAPTCHA_TTL_SEC });
+      await env.TOPIC_MAP.put(`user_challenge:${state.userId}`, verifyId, { expirationTtl: DIGIT_CAPTCHA_TTL_SEC });
+      await tgCall(env, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: '🔄 已更换新验证码图片',
+      }).catch(() => {});
       return;
     }
 
