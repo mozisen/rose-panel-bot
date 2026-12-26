@@ -641,9 +641,15 @@ export async function recordLearningSample(env, input = {}) {
         if (idx >= 0 && idx < MODEL_BUCKETS) logit += weights[idx] * val;
       }
       const pred = sigmoid(logit);
-      const err = clamp((label - pred) * weight, -1.5, 1.5);
-      const lr = 0.45;
-      bias = clamp(bias + lr * err * 0.35, -BIAS_CLAMP, BIAS_CLAMP);
+      // Class-balance dampening + bounded bias decay prevents imbalanced spam/ham bursts
+      // from drifting bias upward on the O(k) incremental SGD path (Stage 5B hardening).
+      const effSpam = Math.max(1, prevModel.spamCount || 0) + (label === 1 ? 1 : 0);
+      const effHam = Math.max(1, prevModel.hamCount || 0) + (label === 0 ? 1 : 0);
+      const classScale = clamp((effSpam + effHam) / (2 * (label === 1 ? effSpam : effHam)), 0.5, 2.2);
+      const err = clamp((label - pred) * weight * classScale, -1.5, 1.5);
+      const lr = 0.42;
+      const INCREMENTAL_BIAS_CLAMP = 2.5;
+      bias = clamp(bias * 0.992 + lr * err * 0.25, -INCREMENTAL_BIAS_CLAMP, INCREMENTAL_BIAS_CLAMP);
       for (const [idx, val] of features) {
         if (idx >= 0 && idx < MODEL_BUCKETS) {
           weights[idx] = clamp(weights[idx] * 0.998 + lr * err * val, -WEIGHT_CLAMP, WEIGHT_CLAMP);
