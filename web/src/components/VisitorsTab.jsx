@@ -99,6 +99,7 @@ const BLOCKED_REASON_META = {
   ai_spam: { zh: 'AI 拦截', en: 'AI Hold', tone: 'rose' },
   honeypot: { zh: '蜜罐陷阱', en: 'Honeypot Trap', tone: 'amber' },
   curve_fail: { zh: '曲线验证锁定', en: 'Curve Lockout', tone: 'amber' },
+  image_code_fail: { zh: '图形验证码锁定', en: 'Digit Captcha Lockout', tone: 'amber' },
   verify_fail: { zh: '验证失败锁定', en: 'Verify Lockout', tone: 'amber' },
   edit_guard: { zh: '编辑偷改拦截', en: 'Edit Guard', tone: 'red' },
   probation_ban: { zh: '审核封禁', en: 'Review Ban', tone: 'rose' },

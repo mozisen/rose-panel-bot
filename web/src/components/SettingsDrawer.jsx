@@ -4085,6 +4085,7 @@ export default function SettingsDrawer({
                     desc: L(`已录 ${(draft.pmBot.stickerChallenges || []).length} 题`, `${(draft.pmBot.stickerChallenges || []).length} saved`),
                   },
                   { id: 'curve_drag', label: L('〰️ 曲线缺口拖拽', '〰️ Curve Drag'), desc: L('免 Key 高防推荐', 'Zero-key · High security') },
+                  { id: 'image_code', label: L('🔢 图形数字验证码', '🔢 Image Digit Code'), desc: L('发图输数字 · 免网页', 'Chat photo · No WebApp') },
                   { id: 'quiz', label: L('📝 常识题库', '📝 Trivia Quiz'), desc: L('0延迟四选一', 'Instant 4-choice') },
                   { id: 'turnstile', label: '🛡️ CF Turnstile', desc: L('严格防扫号', 'Strict anti-bot') },
                   { id: 'off', label: L('关闭验证', 'Off'), desc: L('直接转发', 'Forward directly') },
@@ -4095,7 +4096,11 @@ export default function SettingsDrawer({
                       key={opt.id}
                       type="button"
                       className={`sticker-cell ${active ? 'selected' : ''}`}
-                      style={{ padding: '10px 8px', textAlign: 'center' }}
+                      style={{
+                        padding: '10px 8px',
+                        textAlign: 'center',
+                        ...(opt.id === 'off' ? { gridColumn: '1 / -1' } : {}),
+                      }}
                       onClick={() => {
                         updateField('pmBot', 'verificationMode', opt.id);
                         updateField('pmBot', 'enableVerification', opt.id !== 'off');
@@ -4347,6 +4352,25 @@ export default function SettingsDrawer({
                   ✅ {L(
                     '本地 Workers 自托管曲线缺口拖拽已就绪：100% 站内出题免第三方密钥，陌生人需把弯曲片段拖进缺口拼合（绑定 D1 时支持原子防并发，连错自动冷却）。',
                     'Self-hosted Broken-Curve Drag is ready: 100% generated on Workers with zero third-party keys (atomic single-use check on D1 with automatic cooldown).'
+                  )}
+                </div>
+              )}
+
+              {draft.pmBot.verificationMode === 'image_code' && (
+                <div
+                  style={{
+                    fontSize: 12,
+                    padding: '8px 10px',
+                    borderRadius: 12,
+                    marginBottom: 10,
+                    background: 'var(--green-soft)',
+                    color: 'var(--green)',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  ✅ {L(
+                    '本地 Workers 自托管图形数字验证码已就绪：直接在聊天里发送 5 个深蓝色大数字 + 3 个灰色小干扰数字的 PNG 验证码，无需打开网页，2 分钟有效，15 秒后可换图。',
+                    'Self-hosted Image Digit Captcha is ready: sends a Workers-rendered PNG with 5 large dark-blue digits & 3 small gray decoys right inside chat (no WebApp, 2-min TTL, 15s refresh).'
                   )}
                 </div>
               )}

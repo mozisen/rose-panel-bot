@@ -144,11 +144,11 @@ function uint8ToBase64(bytes) {
 }
 
 /**
- * Encodes a 1-byte-per-pixel indexed image into a standards-compliant PNG data URL.
+ * Encodes a 1-byte-per-pixel indexed image into raw standards-compliant PNG bytes.
  * `paletteRgb`: array of `[r, g, b]` (1..256 entries).
  * `paletteAlpha`: optional array of `0..255` alpha values for `tRNS`.
  */
-async function encodeIndexedPngDataUrl(width, height, indices, paletteRgb, paletteAlpha = null) {
+export async function encodeIndexedPngBytes(width, height, indices, paletteRgb, paletteAlpha = null) {
   const stride = width + 1;
   const scanlines = new Uint8Array(height * stride);
   for (let y = 0; y < height; y += 1) {
@@ -193,6 +193,14 @@ async function encodeIndexedPngDataUrl(width, height, indices, paletteRgb, palet
     png.set(c, offset);
     offset += c.length;
   }
+  return png;
+}
+
+/**
+ * Encodes a 1-byte-per-pixel indexed image into a standards-compliant PNG data URL.
+ */
+async function encodeIndexedPngDataUrl(width, height, indices, paletteRgb, paletteAlpha = null) {
+  const png = await encodeIndexedPngBytes(width, height, indices, paletteRgb, paletteAlpha);
   return `data:image/png;base64,${uint8ToBase64(png)}`;
 }
 
@@ -235,7 +243,7 @@ function sampleCatmullRomCurve(knots, stepsPerSpan = 42) {
  * Resamples a polyline to uniform spacing (~stepPx) so disc stamping produces
  * uniform smooth strokes regardless of spline velocity.
  */
-function resamplePolyline(pts, stepPx = 1.1) {
+export function resamplePolyline(pts, stepPx = 1.1) {
   if (pts.length < 2) return pts;
   const out = [pts[0]];
   let accum = 0;
@@ -293,7 +301,7 @@ function buildDiscKernel(radiusPx, maxAlpha = 255) {
  * Stamps precomputed anti-aliased discs along `pts` into a `Uint8Array` coverage layer (0..255).
  * Only touches the tight local bounding box of each disc -> sub-millisecond in V8.
  */
-function stampCurveLayer(cov, width, height, pts, radiusPx, maxAlpha = 255) {
+export function stampCurveLayer(cov, width, height, pts, radiusPx, maxAlpha = 255) {
   if (!pts || pts.length === 0) return;
   const { ceilR, size, data } = buildDiscKernel(radiusPx, maxAlpha);
 

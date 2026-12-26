@@ -20,6 +20,7 @@ import {
   removeLearningSample,
   resetSpamModel,
   resumeSpamModelBreaker,
+  scoreMessageWithLocalModel,
 } from '../src/worker/spamLearner.js';
 import { cleanupExpiredMaps, getStore } from '../src/worker/store/index.js';
 import { createD1Shim } from './helpers/d1Shim.js';
@@ -665,5 +666,50 @@ describe('First-Message Link Silent Hold, Edit-Guard Allowlist, Recovery & Local
     expect(hamPred.abstained).toBe(false);
     expect(hamPred.prob).toBeLessThan(0.2);
     expect(sparsePred.abstained).toBe(true);
+  });
+
+  it('bounds incremental SGD bias drift under imbalanced spam bursts and preserves undo rollback', async () => {
+    const db = createD1Shim();
+    const env = { DB: db };
+    // Seed 64 balanced baseline samples so totalExisting > FULL_REFIT_MAX_SAMPLES (60) triggers O(k) incremental SGD
+    for (let i = 0; i < 32; i += 1) {
+      await recordLearningSample(env, {
+        uid: `base_s_${i}`,
+        text: `USDT合约带单私信加电报稳赚日结分红 ${i} https://vip${i}.top`,
+        label: 1,
+        source: 'manual_ban',
+      });
+      await recordLearningSample(env, {
+        uid: `base_h_${i}`,
+        text: `你好请问GitHub仓库怎么配置Cloudflare部署感谢开源 ${i}`,
+        label: 0,
+        source: 'owner_replied',
+      });
+    }
+
+    // Inject an imbalanced 40-spam burst with 0 new ham samples
+    let lastHash = '';
+    for (let j = 0; j < 40; j += 1) {
+      const r = await recordLearningSample(env, {
+        uid: `burst_s_${j}`,
+        text: `高薪兼职代刷返利点击 https://cash${j}.xyz 私信 @promo${j}`,
+        label: 1,
+        source: 'manual_ban',
+      });
+      if (j === 39) lastHash = r.sampleHash;
+    }
+
+    const row = await db.prepare(`SELECT value FROM meta WHERE key = 'spam_model:v1'`).first();
+    const stored = JSON.parse(row.value);
+    expect(Math.abs(stored.bias)).toBeLessThanOrEqual(2.5);
+
+    const benignCheck = await scoreMessageWithLocalModel(env, {
+      text: '你好请问Cloudflare部署仓库配置文档哪里看',
+    });
+    expect(benignCheck.shouldHold).toBe(false);
+    expect(benignCheck.prob).toBeLessThan(0.6);
+
+    const undone = await removeLearningSample(env, { sampleHash: lastHash });
+    expect(undone.ok).toBe(true);
   });
 });

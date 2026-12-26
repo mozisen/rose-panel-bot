@@ -724,6 +724,7 @@ const VALID_BLOCKED_REASONS = new Set([
   'ai_spam',
   'honeypot',
   'curve_fail',
+  'image_code_fail',
   'verify_fail',
   'probation_ban',
   'edit_guard',
